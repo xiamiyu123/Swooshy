@@ -8,26 +8,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var welcomeWindowController: WelcomeWindowController?
     private var dockGestureController: DockGestureController?
+    private var isFinalizingTermination = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launchOptions = LaunchOptions()
+        let hadDebugLoggingBeforeReset = DebugLog.isEnabled
+        if hadDebugLoggingBeforeReset {
+            DebugLog.info(DebugLog.app, "Swooshy launch sequence started")
+            if launchOptions.resetUserConfiguration {
+                DebugLog.info(
+                    DebugLog.app,
+                    "Launch argument \(LaunchOptions.resetUserConfigurationArgument) detected; resetting user configuration"
+                )
+            }
+            if launchOptions.clearCache {
+                DebugLog.info(
+                    DebugLog.app,
+                    "Launch argument \(LaunchOptions.clearCacheArgument) detected; clearing persisted caches"
+                )
+            }
+        }
         launchOptions.apply()
 
         let settingsStore = SettingsStore()
-        DebugLog.info(DebugLog.app, "Swooshy launch sequence started")
+        if !hadDebugLoggingBeforeReset {
+            DebugLog.info(DebugLog.app, "Swooshy launch sequence started")
+        }
         DebugLog.info(DebugLog.app, "Debug log file path: \(DebugLog.logFilePathDescription)")
-        if launchOptions.resetUserConfiguration {
-            DebugLog.info(
-                DebugLog.app,
-                "Launch argument \(LaunchOptions.resetUserConfigurationArgument) detected; user configuration reset"
-            )
-        }
-        if launchOptions.clearCache {
-            DebugLog.info(
-                DebugLog.app,
-                "Launch argument \(LaunchOptions.clearCacheArgument) detected; persisted caches cleared"
-            )
-        }
         let permissionManager = AccessibilityPermissionManager()
         let hotKeyRegistrationStatusStore = HotKeyRegistrationStatusStore()
         let windowRegistry = WindowRegistry()
@@ -44,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let alertPresenter = AppAlertPresenter()
         let gestureTargetCaptureController = GestureTargetCaptureController()
+        let launchAtLoginController = LaunchAtLoginController()
         let gestureFeedbackPresenter = GestureFeedbackController(settingsStore: settingsStore)
         let dockGestureController = DockGestureController(
             windowManager: windowManager,
@@ -59,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsStore: settingsStore,
             hotKeyRegistrationStatusStore: hotKeyRegistrationStatusStore,
             gestureTargetCaptureController: gestureTargetCaptureController,
+            launchAtLoginController: launchAtLoginController,
             previewUpdateAvailable: launchOptions.previewUpdateAvailable,
             showGestureTriggerRegions: { [weak dockGestureController] settingsWindowFrame in
                 dockGestureController?.showGestureTriggerRegions(settingsWindowFrame: settingsWindowFrame)
@@ -71,11 +80,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onPointerInsideChanged: { [weak dockGestureController] isInside in
                 dockGestureController?.setSettingsWindowHoverSuppressed(isInside)
+            },
+            onShortcutRecordingChanged: { [weak self] isRecording in
+                self?.globalHotKeyController?.setSuspendedForShortcutRecording(isRecording)
             }
         )
         let welcomeWindowController = WelcomeWindowController(
             settingsStore: settingsStore,
             permissionManager: permissionManager,
+            launchAtLoginController: launchAtLoginController,
             onOpenSettings: { [weak settingsWindowController] in
                 settingsWindowController?.show()
             }
@@ -130,17 +143,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DebugLog.info(DebugLog.app, "Swooshy launch sequence completed")
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        dockGestureController?.shutdown()
-        globalHotKeyController?.shutdown()
-        statusBarController?.shutdown()
-        settingsWindowController?.shutdown()
-        welcomeWindowController?.shutdown()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isFinalizingTermination else {
+            return .terminateLater
+        }
+        isFinalizingTermination = true
+        shutdownControllers()
 
-        dockGestureController = nil
-        globalHotKeyController = nil
-        statusBarController = nil
+        var didReply = false
+        let finishTermination: @MainActor () -> Void = {
+            guard !didReply else { return }
+            didReply = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+
+        Task { @MainActor in
+            await DebugLog.flush()
+            finishTermination()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
+            MainActor.assumeIsolated {
+                finishTermination()
+            }
+        }
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        shutdownControllers()
+    }
+
+    private func shutdownControllers() {
+        settingsWindowController?.shutdown()
         settingsWindowController = nil
+        welcomeWindowController?.shutdown()
         welcomeWindowController = nil
+        dockGestureController?.shutdown()
+        dockGestureController = nil
+        globalHotKeyController?.shutdown()
+        globalHotKeyController = nil
+        statusBarController?.shutdown()
+        statusBarController = nil
     }
 }

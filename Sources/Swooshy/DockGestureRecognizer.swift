@@ -266,13 +266,9 @@ struct TitleBarCornerDragRecognizer {
         if driftDistance > stationaryDistanceThreshold {
             // Rearm from the new resting point so a user can reposition their fingers
             // and still trigger the hold without lifting both touches first.
-            guard let hoveredApplication else {
-                self.session = nil
-                return nil
-            }
-
+            let nextApplication = hoveredApplication ?? session.application
             self.session = Session(
-                application: hoveredApplication,
+                application: nextApplication,
                 startAveragePoint: averagePoint,
                 startTimestamp: frame.timestamp
             )

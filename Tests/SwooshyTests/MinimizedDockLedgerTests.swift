@@ -23,6 +23,12 @@ struct MinimizedDockLedgerTests {
             )
         }
 
+        func unboundMinimizedWindowSnapshots() -> [WindowRecordSnapshot] {
+            orderedIdentities
+                .compactMap { snapshotsByIdentity[$0] }
+                .filter { $0.isMinimized && $0.boundDockMinimizedHandle == nil }
+        }
+
         func bindDockMinimizedHandle(_ handle: DockMinimizedItemHandle, to windowIdentity: WindowIdentity) {
             guard let snapshot = snapshotsByIdentity[windowIdentity] else {
                 return
@@ -56,6 +62,7 @@ struct MinimizedDockLedgerTests {
 
     private func snapshot(
         name: String,
+        title: String? = nil,
         processIdentifier: pid_t,
         windowIdentity: WindowIdentity,
         lastMinimizedAt: Date?
@@ -64,7 +71,7 @@ struct MinimizedDockLedgerTests {
             identity: windowIdentity,
             appIdentity: appIdentity(name: name, processIdentifier: processIdentifier),
             ownerProcessIdentifier: processIdentifier,
-            title: name,
+            title: title ?? name,
             frame: CGRect(x: 0, y: 0, width: 640, height: 480),
             isMinimized: true,
             isFocused: false,
@@ -75,12 +82,16 @@ struct MinimizedDockLedgerTests {
         )
     }
 
-    private func dockItem(processIdentifier: pid_t) -> MinimizedDockLedger.SnapshotItem {
+    private func dockItem(
+        processIdentifier: pid_t,
+        title: String? = nil
+    ) -> MinimizedDockLedger.SnapshotItem {
         let element = AXAttributeReader.applicationElement(for: processIdentifier)
         return MinimizedDockLedger.SnapshotItem(
-            token: DockElementToken(element: element),
+            token: DockElementToken(dockItemElement: element),
             element: element,
-            frame: CGRect(x: CGFloat(processIdentifier), y: 0, width: 32, height: 32)
+            frame: CGRect(x: CGFloat(processIdentifier), y: 0, width: 32, height: 32),
+            title: title
         )
     }
 
@@ -194,6 +205,219 @@ struct MinimizedDockLedgerTests {
         ledger.reconcile(with: [], registry: store)
 
         #expect(store.windowSnapshot(for: windowIdentity)?.boundDockMinimizedHandle == nil)
+    }
+
+    @Test
+    func resolvesStartupMinimizedDockItemsByUniqueTitleOrEmptyTitleAppName() throws {
+        let ledger = MinimizedDockLedger()
+        let titledWindow = WindowIdentity()
+        let untitledSettingsWindow = WindowIdentity()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(
+                    name: "magpie",
+                    title: "magpie",
+                    processIdentifier: 100,
+                    windowIdentity: titledWindow,
+                    lastMinimizedAt: nil
+                ),
+                snapshot(
+                    name: "系统设置",
+                    title: "",
+                    processIdentifier: 101,
+                    windowIdentity: untitledSettingsWindow,
+                    lastMinimizedAt: nil
+                ),
+            ]
+        )
+
+        let magpieItem = dockItem(processIdentifier: 700, title: "magpie")
+        let settingsItem = dockItem(processIdentifier: 701, title: "系统设置")
+        ledger.reconcile(with: [magpieItem, settingsItem], registry: store)
+
+        let magpieHandle = try #require(ledger.handle(for: magpieItem.token))
+        let settingsHandle = try #require(ledger.handle(for: settingsItem.token))
+        expectWindowTarget(
+            try #require(ledger.target(for: magpieHandle, registry: store)),
+            identity: titledWindow,
+            handle: magpieHandle
+        )
+        expectWindowTarget(
+            try #require(ledger.target(for: settingsHandle, registry: store)),
+            identity: untitledSettingsWindow,
+            handle: settingsHandle
+        )
+    }
+
+    @Test
+    func keepsAmbiguousStartupMinimizedDockItemsUnresolved() throws {
+        let ledger = MinimizedDockLedger()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(
+                    name: "Notes",
+                    title: "Untitled",
+                    processIdentifier: 100,
+                    windowIdentity: WindowIdentity(),
+                    lastMinimizedAt: nil
+                ),
+                snapshot(
+                    name: "Notes",
+                    title: "Untitled",
+                    processIdentifier: 100,
+                    windowIdentity: WindowIdentity(),
+                    lastMinimizedAt: nil
+                ),
+            ]
+        )
+
+        let item = dockItem(processIdentifier: 700, title: "Untitled")
+        ledger.reconcile(with: [item], registry: store)
+
+        let handle = try #require(ledger.handle(for: item.token))
+        #expect(ledger.target(for: handle, registry: store) == .unresolvedDockMinimizedItem(handle))
+    }
+
+    @Test
+    func retriesBindingUnresolvedDockItemOnSubsequentReconcile() throws {
+        let ledger = MinimizedDockLedger()
+        let store = FakeDockBindingStore(eligibleSnapshots: [])
+        let item = dockItem(processIdentifier: 800, title: "ReproWindow")
+
+        ledger.reconcile(with: [item], registry: store)
+        let handle = try #require(ledger.handle(for: item.token))
+        #expect(ledger.target(for: handle, registry: store) == .unresolvedDockMinimizedItem(handle))
+
+        let windowIdentity = WindowIdentity()
+        let appearedSnapshot = snapshot(
+            name: "ReproWindow",
+            title: "ReproWindow",
+            processIdentifier: 200,
+            windowIdentity: windowIdentity,
+            lastMinimizedAt: minimizedAt(30)
+        )
+        store.orderedIdentities.append(windowIdentity)
+        store.snapshotsByIdentity[windowIdentity] = appearedSnapshot
+
+        ledger.reconcile(with: [item], registry: store)
+        expectWindowTarget(
+            try #require(ledger.target(for: handle, registry: store)),
+            identity: windowIdentity,
+            handle: handle
+        )
+    }
+
+    @Test
+    func passOneTitleMatchingPreventsEarlierItemFromStealingObservedWindow() throws {
+        let ledger = MinimizedDockLedger()
+        let windowB = WindowIdentity()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(
+                    name: "AppB",
+                    title: "UniqueDocB",
+                    processIdentifier: 200,
+                    windowIdentity: windowB,
+                    lastMinimizedAt: minimizedAt(50)
+                ),
+            ]
+        )
+
+        let earlierUntitled = dockItem(processIdentifier: 700, title: "OldStartupItem")
+        let laterMatching = dockItem(processIdentifier: 701, title: "UniqueDocB")
+        ledger.reconcile(with: [earlierUntitled, laterMatching], registry: store)
+
+        let earlierHandle = try #require(ledger.handle(for: earlierUntitled.token))
+        let laterHandle = try #require(ledger.handle(for: laterMatching.token))
+        #expect(ledger.target(for: earlierHandle, registry: store) == .unresolvedDockMinimizedItem(earlierHandle))
+        expectWindowTarget(
+            try #require(ledger.target(for: laterHandle, registry: store)),
+            identity: windowB,
+            handle: laterHandle
+        )
+    }
+
+    @Test
+    func unminimizedWindowUnbindsFromDockLedger() throws {
+        let ledger = MinimizedDockLedger()
+        let windowIdentity = WindowIdentity()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(
+                    name: "Repro",
+                    title: "Repro",
+                    processIdentifier: 100,
+                    windowIdentity: windowIdentity,
+                    lastMinimizedAt: minimizedAt(10)
+                ),
+            ]
+        )
+        let item = dockItem(processIdentifier: 700, title: "Repro")
+        ledger.reconcile(with: [item], registry: store)
+        let handle = try #require(ledger.handle(for: item.token))
+        expectWindowTarget(
+            try #require(ledger.target(for: handle, registry: store)),
+            identity: windowIdentity,
+            handle: handle
+        )
+
+        let visibleSnapshot = WindowRecordSnapshot(
+            identity: windowIdentity,
+            appIdentity: appIdentity(name: "Repro", processIdentifier: 100),
+            ownerProcessIdentifier: 100,
+            title: "Repro",
+            frame: CGRect(x: 0, y: 0, width: 640, height: 480),
+            isMinimized: false,
+            isFocused: true,
+            isMain: true,
+            isFullScreen: false,
+            lastMinimizedAt: nil,
+            boundDockMinimizedHandle: nil
+        )
+        store.snapshotsByIdentity[windowIdentity] = visibleSnapshot
+
+        #expect(ledger.target(for: handle, registry: store) == .unresolvedDockMinimizedItem(handle))
+        ledger.reconcile(with: [item], registry: store)
+        #expect(ledger.target(for: handle, registry: store) == .unresolvedDockMinimizedItem(handle))
+    }
+
+    @Test
+    func duplicateExactTitleMatchesDoNotFallThroughToUntitledAppNameMatch() throws {
+        let ledger = MinimizedDockLedger()
+        let exact1 = WindowIdentity()
+        let exact2 = WindowIdentity()
+        let untitledAppMatch = WindowIdentity()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(name: "Other", title: "Settings", processIdentifier: 100, windowIdentity: exact1, lastMinimizedAt: nil),
+                snapshot(name: "Other2", title: "Settings", processIdentifier: 101, windowIdentity: exact2, lastMinimizedAt: nil),
+                snapshot(name: "Settings", title: "", processIdentifier: 102, windowIdentity: untitledAppMatch, lastMinimizedAt: nil),
+            ]
+        )
+        let item = dockItem(processIdentifier: 700, title: "Settings")
+        ledger.reconcile(with: [item], registry: store)
+
+        let handle = try #require(ledger.handle(for: item.token))
+        #expect(ledger.target(for: handle, registry: store) == .unresolvedDockMinimizedItem(handle))
+    }
+
+    @Test
+    func duplicateUnresolvedDockItemTitlesRemainUnboundInPassOne() throws {
+        let ledger = MinimizedDockLedger()
+        let doc = WindowIdentity()
+        let store = FakeDockBindingStore(
+            eligibleSnapshots: [
+                snapshot(name: "Editor", title: "Untitled", processIdentifier: 100, windowIdentity: doc, lastMinimizedAt: nil),
+            ]
+        )
+        let item1 = dockItem(processIdentifier: 700, title: "Untitled")
+        let item2 = dockItem(processIdentifier: 701, title: "Untitled")
+        ledger.reconcile(with: [item1, item2], registry: store)
+
+        let handle1 = try #require(ledger.handle(for: item1.token))
+        let handle2 = try #require(ledger.handle(for: item2.token))
+        #expect(ledger.target(for: handle1, registry: store) == .unresolvedDockMinimizedItem(handle1))
+        #expect(ledger.target(for: handle2, registry: store) == .unresolvedDockMinimizedItem(handle2))
     }
 
     private func expectWindowTarget(

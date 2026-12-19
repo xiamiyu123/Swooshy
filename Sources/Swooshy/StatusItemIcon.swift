@@ -67,7 +67,11 @@ enum StatusItemIcon: String, CaseIterable, Codable, Identifiable, Sendable {
             StatusItemTemplateImage.loadTemplateImage(
                 named: "GaleStatusTemplate",
                 accessibilityDescription: accessibilityDescription
-            ) ?? StatusItemTemplateImage.makeGaleTemplateImage()
+            ) ?? {
+                let image = StatusItemTemplateImage.makeGaleTemplateImage()
+                image.accessibilityDescription = accessibilityDescription
+                return image
+            }()
         case .groupedWindows, .splitView, .stackedWindows, .focusedWindow, .windowGrid:
             makeSymbolImage(accessibilityDescription: accessibilityDescription)
         }

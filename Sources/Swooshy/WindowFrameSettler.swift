@@ -32,9 +32,38 @@ struct WindowFrameSettler {
         try Task.checkCancellation()
         guard var actual = read() else { throw WindowManagerError.unableToSetFrame }
         let expanding = target.width > actual.width + 1 || target.height > actual.height + 1
+        let shrinking = target.width < actual.width - 1 || target.height < actual.height - 1
+        if expanding, shrinking, let writeSize {
+            let preMoveSize = CGSize(
+                width: min(actual.width, target.width),
+                height: min(actual.height, target.height)
+            )
+            let preMoveTarget = CGRect(origin: actual.origin, size: preMoveSize)
+            do {
+                try writeSize(preMoveSize)
+                actual = try await observe(
+                    preMoveTarget,
+                    component: .size,
+                    allowStableMismatch: true,
+                    read: read,
+                    presented: readPresentedFrame
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Best-effort pre-shrink: proceed to position + final target size
+                // even if the app rejects an intermediate size below AXMinSize.
+            }
+        }
         if expanding, !Component.position.matches(actual, target) {
             try writePosition(target.origin)
-            actual = try await observe(target, component: .position, read: read, presented: readPresentedFrame)
+            actual = try await observe(
+                target,
+                component: .position,
+                allowStableMismatch: writeSize == nil,
+                read: read,
+                presented: readPresentedFrame
+            )
         }
 
         if !Component.size.matches(actual, target) {
@@ -44,7 +73,13 @@ struct WindowFrameSettler {
             for _ in 0..<2 {
                 try Task.checkCancellation()
                 try writeSize(target.size)
-                actual = try await observe(target, component: .size, read: read, presented: readPresentedFrame)
+                actual = try await observe(
+                    target,
+                    component: .size,
+                    allowStableMismatch: true,
+                    read: read,
+                    presented: readPresentedFrame
+                )
                 if Component.size.matches(actual, target) { confirmed = true; break }
                 if let candidate, Component.size.matches(actual, candidate) { confirmed = true; break }
                 candidate = actual
@@ -56,14 +91,29 @@ struct WindowFrameSettler {
         if !Component.position.matches(actual, target) {
             try Task.checkCancellation()
             try writePosition(target.origin)
-            actual = try await observe(target, component: .position, read: read, presented: readPresentedFrame)
+            actual = try await observe(
+                target,
+                component: .position,
+                allowStableMismatch: writeSize == nil,
+                read: read,
+                presented: readPresentedFrame
+            )
         }
-        return try await observe(target, component: .frame, read: read, presented: readPresentedFrame)
+        return try await observe(
+            target,
+            component: .frame,
+            allowStableMismatch: writeSize == nil,
+            read: read,
+            presented: readPresentedFrame
+        )
     }
 
     private func observe(
-        _ target: CGRect, component: Component,
-        read: () -> CGRect?, presented: (() -> CGRect?)?
+        _ target: CGRect,
+        component: Component,
+        allowStableMismatch: Bool = false,
+        read: () -> CGRect?,
+        presented: (() -> CGRect?)?
     ) async throws -> CGRect {
         let startedAt = now()
         var previous: CGRect?
@@ -81,10 +131,10 @@ struct WindowFrameSettler {
                 agrees = stable && offset > 0
             }
             if agrees, component.matches(actual, target) { return actual }
-            if component == .size, offset >= 0.2, stable, agrees {
+            if allowStableMismatch, offset >= 0.2 || now() - startedAt >= 0.2, stable, agrees {
                 DebugLog.debug(
                     DebugLog.windows,
-                    "AX size confirmation: requested=\(NSStringFromSize(target.size)), stable=\(NSStringFromSize(actual.size))"
+                    "AX \(component) confirmation: requested=\(NSStringFromRect(target)), stable=\(NSStringFromRect(actual))"
                 )
                 return actual
             }

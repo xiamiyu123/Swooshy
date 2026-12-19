@@ -236,6 +236,28 @@ struct WindowLayoutEngineTests {
     }
 
     @Test
+    func resolvedVisibleFrameMatchesPreferredPointInDockAreaUsingFullScreenFrame() {
+        let displayA = WindowLayoutEngine.ScreenBounds(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 70, width: 1440, height: 806)
+        )
+        let displayB = WindowLayoutEngine.ScreenBounds(
+            frame: CGRect(x: 1440, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 1440, y: 70, width: 1440, height: 806)
+        )
+        let windowOnDisplayA = CGRect(x: 100, y: 120, width: 800, height: 600)
+        let dockPointOnDisplayB = CGPoint(x: 2000, y: 20)
+
+        let resolved = engine.resolvedVisibleFrame(
+            preferredPoint: dockPointOnDisplayB,
+            currentWindowFrame: windowOnDisplayA,
+            screens: [displayA, displayB]
+        )
+
+        #expect(resolved == displayB.visibleFrame)
+    }
+
+    @Test
     func previewFrameExpandsLeftHalfFromLeadingEdgeForObservedMinimumWidth() {
         let targetFrame = CGRect(x: 0, y: 0, width: 720, height: 900)
 
@@ -356,5 +378,35 @@ struct WindowLayoutEngineTests {
 
         #expect(preview?.frame == CGRect(x: 848, y: 179, width: 560, height: 672))
         #expect(preview?.style == .area)
+    }
+
+    @Test
+    func displayMoveTargetFrameIsDeterministicForDisplaysWithinOnePoint() {
+        let displayA = CGRect(x: 0.0, y: 0, width: 1000, height: 800)
+        let displayB = CGRect(x: 0.6, y: 900, width: 1000, height: 800)
+        let displayC = CGRect(x: 1.2, y: 400, width: 1000, height: 800)
+        let windowFrame = CGRect(x: 100, y: 100, width: 400, height: 300)
+
+        let order1 = engine.displayMoveTargetFrame(
+            direction: .next,
+            currentWindowFrame: windowFrame,
+            currentVisibleFrame: displayA,
+            screenFrames: [displayA, displayB, displayC]
+        )
+        let order2 = engine.displayMoveTargetFrame(
+            direction: .next,
+            currentWindowFrame: windowFrame,
+            currentVisibleFrame: displayA,
+            screenFrames: [displayC, displayA, displayB]
+        )
+        let order3 = engine.displayMoveTargetFrame(
+            direction: .next,
+            currentWindowFrame: windowFrame,
+            currentVisibleFrame: displayA,
+            screenFrames: [displayB, displayC, displayA]
+        )
+
+        #expect(order1 == order2)
+        #expect(order2 == order3)
     }
 }

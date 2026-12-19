@@ -8,7 +8,7 @@ This document explains how to build and package Swooshy locally into a runnable
 ## Prerequisites
 
 - macOS 14+
-- Xcode 16+ (or matching command line tools for Swift 6.3)
+- Xcode 16+ (or matching command line tools for Swift 6.1)
 
 ## Quick Start
 
@@ -45,6 +45,8 @@ You can customize packaging with environment variables:
 - `APP_NAME` (default: `Swooshy.app`)
 - `ZIP_NAME` (default: `Swooshy-macOS.zip`)
 - `APP_VERSION` (default: `0.1.0`)
+- `APP_BUILD_VERSION` (default: numeric prefix of `APP_VERSION` before `-`/`+`)
+- `SWIFT_BUILD_ARCHS` (default: unset, builds native host architecture)
 - `BUNDLE_ID` (default: `com.xiamiyu123.swooshy`)
 - `REQUIRE_APP_ICON` (default: `1`, fail packaging when app icon is missing)
 - `SKIP_CODESIGN=1` to skip ad-hoc signing

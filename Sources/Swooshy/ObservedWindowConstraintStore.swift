@@ -5,6 +5,8 @@ import Foundation
 final class ObservedWindowConstraintStore {
     private static let persistenceKey = "windowManager.observedWindowConstraintStore"
     private static let expirationInterval: TimeInterval = 7 * 24 * 60 * 60
+    private static let readRefreshDirtyInterval: TimeInterval = 60 * 60
+    private static let maxStoredApplications = 128
     private static let defaultAutosaveInterval: TimeInterval = 60 * 60
 
     private struct PersistedSnapshot: Codable {
@@ -72,6 +74,17 @@ final class ObservedWindowConstraintStore {
         scheduleAutosaveIfNeeded()
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            autosaveTimer?.invalidate()
+            autosaveTimer = nil
+        }
+    }
+
     func observation(
         for applicationKey: String,
         action: WindowAction
@@ -82,9 +95,12 @@ final class ObservedWindowConstraintStore {
             return nil
         }
 
-        applicationConstraints.lastUsedAt = now()
-        constraintsByApplicationKey[applicationKey] = applicationConstraints
-        hasPendingPersistence = true
+        let currentDate = now()
+        if currentDate.timeIntervalSince(applicationConstraints.lastUsedAt) >= Self.readRefreshDirtyInterval {
+            applicationConstraints.lastUsedAt = currentDate
+            constraintsByApplicationKey[applicationKey] = applicationConstraints
+            hasPendingPersistence = true
+        }
 
         if let actionObservation = applicationConstraints.observationsByAction[action] {
             guard
@@ -116,9 +132,12 @@ final class ObservedWindowConstraintStore {
             return nil
         }
 
-        applicationConstraints.lastUsedAt = now()
-        constraintsByApplicationKey[applicationKey] = applicationConstraints
-        hasPendingPersistence = true
+        let currentDate = now()
+        if currentDate.timeIntervalSince(applicationConstraints.lastUsedAt) >= Self.readRefreshDirtyInterval {
+            applicationConstraints.lastUsedAt = currentDate
+            constraintsByApplicationKey[applicationKey] = applicationConstraints
+            hasPendingPersistence = true
+        }
 
         guard applicationConstraints.sharedSizeBounds.hasConstraints else {
             return nil
@@ -133,8 +152,8 @@ final class ObservedWindowConstraintStore {
         else { return nil }
         // Legacy maxima were learned from immediate readback. Keep the cache,
         // but only confirmed maxima may prevent a larger docking request.
-        if bounds.maximumWidth != entry.verifiedMaximumWidth { bounds.maximumWidth = nil }
-        if bounds.maximumHeight != entry.verifiedMaximumHeight { bounds.maximumHeight = nil }
+        bounds.maximumWidth = entry.verifiedMaximumWidth
+        bounds.maximumHeight = entry.verifiedMaximumHeight
         return bounds.hasConstraints ? bounds : nil
     }
 
@@ -159,11 +178,34 @@ final class ObservedWindowConstraintStore {
             )
         }
 
-        if sizeBounds.maximumWidth != nil {
-            applicationConstraints.verifiedMaximumWidth = applicationConstraints.sharedSizeBounds.maximumWidth
+        if let incomingMaximumWidth = sizeBounds.maximumWidth {
+            if let existingVerified = applicationConstraints.verifiedMaximumWidth {
+                applicationConstraints.verifiedMaximumWidth = min(existingVerified, incomingMaximumWidth)
+            } else {
+                applicationConstraints.verifiedMaximumWidth = incomingMaximumWidth
+            }
         }
-        if sizeBounds.maximumHeight != nil {
-            applicationConstraints.verifiedMaximumHeight = applicationConstraints.sharedSizeBounds.maximumHeight
+        if let minimumWidth = applicationConstraints.sharedSizeBounds.minimumWidth,
+           let verifiedMaximumWidth = applicationConstraints.verifiedMaximumWidth,
+           verifiedMaximumWidth < minimumWidth {
+            applicationConstraints.verifiedMaximumWidth = nil
+        } else if applicationConstraints.sharedSizeBounds.maximumWidth == nil {
+            applicationConstraints.verifiedMaximumWidth = nil
+        }
+
+        if let incomingMaximumHeight = sizeBounds.maximumHeight {
+            if let existingVerified = applicationConstraints.verifiedMaximumHeight {
+                applicationConstraints.verifiedMaximumHeight = min(existingVerified, incomingMaximumHeight)
+            } else {
+                applicationConstraints.verifiedMaximumHeight = incomingMaximumHeight
+            }
+        }
+        if let minimumHeight = applicationConstraints.sharedSizeBounds.minimumHeight,
+           let verifiedMaximumHeight = applicationConstraints.verifiedMaximumHeight,
+           verifiedMaximumHeight < minimumHeight {
+            applicationConstraints.verifiedMaximumHeight = nil
+        } else if applicationConstraints.sharedSizeBounds.maximumHeight == nil {
+            applicationConstraints.verifiedMaximumHeight = nil
         }
 
         if var existingObservation = applicationConstraints.observationsByAction[action] {
@@ -188,18 +230,50 @@ final class ObservedWindowConstraintStore {
 
         applicationConstraints.lastUsedAt = currentDate
         constraintsByApplicationKey[applicationKey] = applicationConstraints
+        evictOverflowApplicationsIfNeeded()
         hasPendingPersistence = true
     }
 
     func discardBoundsContradicted(by size: CGSize, for applicationKey: String) {
         guard var constraints = constraintsByApplicationKey[applicationKey] else { return }
-        constraints.sharedSizeBounds = constraints.sharedSizeBounds.removingBoundsContradicted(by: size)
-        constraints.observationsByAction = constraints.observationsByAction.mapValues { observation in
+        var didChange = false
+
+        let nextSharedSizeBounds = constraints.sharedSizeBounds.removingBoundsContradicted(by: size)
+        if nextSharedSizeBounds != constraints.sharedSizeBounds {
+            constraints.sharedSizeBounds = nextSharedSizeBounds
+            didChange = true
+        }
+        if let verifiedMaximumWidth = constraints.verifiedMaximumWidth, size.width > verifiedMaximumWidth + 1 {
+            constraints.verifiedMaximumWidth = nil
+            didChange = true
+        }
+        if let verifiedMaximumHeight = constraints.verifiedMaximumHeight, size.height > verifiedMaximumHeight + 1 {
+            constraints.verifiedMaximumHeight = nil
+            didChange = true
+        }
+        let nextObservations = constraints.observationsByAction.compactMapValues { observation -> WindowActionPreview.Observation? in
             var updated = observation
             updated.sizeBounds = observation.sizeBounds.removingBoundsContradicted(by: size)
+            guard
+                updated.sizeBounds.hasConstraints ||
+                updated.horizontalAnchor != nil ||
+                updated.verticalAnchor != nil
+            else {
+                return nil
+            }
             return updated
         }
-        constraintsByApplicationKey[applicationKey] = constraints
+        if nextObservations != constraints.observationsByAction {
+            constraints.observationsByAction = nextObservations
+            didChange = true
+        }
+
+        guard didChange else { return }
+        if !constraints.sharedSizeBounds.hasConstraints && constraints.observationsByAction.isEmpty {
+            constraintsByApplicationKey.removeValue(forKey: applicationKey)
+        } else {
+            constraintsByApplicationKey[applicationKey] = constraints
+        }
         hasPendingPersistence = true
     }
 
@@ -226,6 +300,9 @@ final class ObservedWindowConstraintStore {
             let snapshot = try JSONDecoder().decode(PersistedSnapshot.self, from: data)
             constraintsByApplicationKey = try Self.applicationConstraintsByKey(from: snapshot)
             pruneExpiredConstraints()
+            if evictOverflowApplicationsIfNeeded() {
+                hasPendingPersistence = true
+            }
             if hasPendingPersistence {
                 persistIfNeeded(force: true)
             }
@@ -315,6 +392,21 @@ final class ObservedWindowConstraintStore {
         if constraintsByApplicationKey.count != originalCount {
             hasPendingPersistence = true
         }
+    }
+
+    @discardableResult
+    private func evictOverflowApplicationsIfNeeded() -> Bool {
+        guard constraintsByApplicationKey.count > Self.maxStoredApplications else {
+            return false
+        }
+        let keysToRemove = constraintsByApplicationKey
+            .sorted { $0.value.lastUsedAt < $1.value.lastUsedAt }
+            .prefix(constraintsByApplicationKey.count - Self.maxStoredApplications)
+            .map(\.key)
+        for key in keysToRemove {
+            constraintsByApplicationKey.removeValue(forKey: key)
+        }
+        return !keysToRemove.isEmpty
     }
 
     private func persistIfNeeded(force: Bool = false) {
@@ -446,8 +538,6 @@ private func normalizedConstraintMinimum(
     latestMaximum: CGFloat?
 ) -> CGFloat? {
     guard
-        latestMaximum != nil,
-        latestMinimum == nil,
         let minimum,
         let maximum,
         minimum > maximum
@@ -455,7 +545,14 @@ private func normalizedConstraintMinimum(
         return minimum
     }
 
-    return nil
+    if latestMaximum != nil, latestMinimum == nil {
+        return nil
+    }
+    if latestMinimum != nil, latestMaximum != nil {
+        return latestMinimum ?? minimum
+    }
+
+    return minimum
 }
 
 private func normalizedConstraintMaximum(
@@ -465,8 +562,6 @@ private func normalizedConstraintMaximum(
     latestMaximum: CGFloat?
 ) -> CGFloat? {
     guard
-        latestMinimum != nil,
-        latestMaximum == nil,
         let minimum,
         let maximum,
         minimum > maximum
@@ -474,5 +569,15 @@ private func normalizedConstraintMaximum(
         return maximum
     }
 
-    return nil
+    if latestMinimum != nil, latestMaximum == nil {
+        return nil
+    }
+    if latestMinimum != nil, latestMaximum != nil {
+        guard let latestMin = latestMinimum, let latestMax = latestMaximum else {
+            return maximum
+        }
+        return max(latestMin, latestMax)
+    }
+
+    return maximum
 }

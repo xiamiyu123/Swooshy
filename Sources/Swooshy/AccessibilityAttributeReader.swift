@@ -59,7 +59,9 @@ enum AXAttributeReader {
     static func element(_ attribute: CFString, from element: AXUIElement) -> AXUIElement? {
         guard let value = attributeValue(attribute, from: element) else { return nil }
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return unsafeDowncast(value, to: AXUIElement.self)
+        let resolved = unsafeDowncast(value, to: AXUIElement.self)
+        configureMessagingTimeout(for: resolved)
+        return resolved
     }
 
     static func elements(_ attribute: CFString, from element: AXUIElement) -> [AXUIElement] {
@@ -88,7 +90,9 @@ enum AXAttributeReader {
             guard CFGetTypeID(child) == AXUIElementGetTypeID() else {
                 return nil
             }
-            return unsafeDowncast(child, to: AXUIElement.self)
+            let element = unsafeDowncast(child, to: AXUIElement.self)
+            configureMessagingTimeout(for: element)
+            return element
         }
     }
 
@@ -172,7 +176,9 @@ enum AXAttributeReader {
     }
 
     static func hitElement(at appKitPoint: CGPoint) -> AXUIElement? {
-        let geometry = ScreenGeometry(screenFrames: NSScreen.screens.map(\.frame))
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return nil }
+        let geometry = ScreenGeometry(screenFrames: screens.map(\.frame))
         return hitElement(atAXPoint: geometry.axPoint(fromAppKitPoint: appKitPoint))
     }
 
@@ -203,14 +209,14 @@ enum AXAttributeReader {
 
     /// Walks up the parent chain because hit-testing often lands on a child
     /// inside the title bar or toolbar instead of the window element itself.
-    static func window(containing element: AXUIElement, maxDepth: Int = 12) -> AXUIElement? {
+    static func window(containing element: AXUIElement, maxDepth: Int = 20) -> AXUIElement? {
         // Some apps (e.g. Tauri/WebView shells) expose an AXWindow attribute
         // that resolves to an invalid element where every AX call fails with
-        // kAXErrorInvalidUIElement. Require a readable role before trusting it
+        // kAXErrorInvalidUIElement. Require a readable kAXWindowRole before trusting it
         // so callers can fall back to their own window resolution.
         if
             let window = self.element(kAXWindowAttribute as CFString, from: element),
-            string(kAXRoleAttribute as CFString, from: window) != nil
+            string(kAXRoleAttribute as CFString, from: window) == kAXWindowRole as String
         {
             return window
         }
@@ -249,7 +255,8 @@ private struct AXWindowIdentifierResolver {
     private let function: AXUIElementGetWindowFunction?
 
     init() {
-        if let symbol = dlsym(nil, "_AXUIElementGetWindow") {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        if let symbol = dlsym(rtldDefault, "_AXUIElementGetWindow") {
             function = unsafeBitCast(symbol, to: AXUIElementGetWindowFunction.self)
         } else {
             function = nil
@@ -261,11 +268,13 @@ private struct AXWindowIdentifierResolver {
             return nil
         }
 
+        AXAttributeReader.configureMessagingTimeout(for: element)
         var windowIdentifier: UInt32 = 0
         guard function(element, &windowIdentifier) == .success else {
             return nil
         }
 
-        return CGWindowID(windowIdentifier)
+        let resolvedID = CGWindowID(windowIdentifier)
+        return resolvedID == kCGNullWindowID ? nil : resolvedID
     }
 }

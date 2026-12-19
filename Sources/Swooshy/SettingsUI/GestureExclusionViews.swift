@@ -38,6 +38,7 @@ struct GestureExclusionsSection: View {
     let startGestureTargetCapture: () -> Void
     let cancelGestureTargetCapture: () -> Void
     @State private var isShowingRunningApplicationPicker = false
+    @State private var pendingApplicationToEdit: GestureExcludedApplication?
     @State private var editedRule: GestureExclusionRuleDraft?
 
     var body: some View {
@@ -57,6 +58,7 @@ struct GestureExclusionsSection: View {
                             systemImage: "app.badge"
                         )
                     }
+                    .disabled(gestureTargetCaptureController.isCapturing)
 
                     Button {
                         chooseApplicationBundle()
@@ -66,6 +68,7 @@ struct GestureExclusionsSection: View {
                             systemImage: "folder"
                         )
                     }
+                    .disabled(gestureTargetCaptureController.isCapturing)
 
                     if gestureTargetCaptureController.isCapturing {
                         Button(role: .cancel) {
@@ -106,6 +109,7 @@ struct GestureExclusionsSection: View {
                                 summary: summary(for: rule),
                                 editLabel: settingsStore.localized("settings.gesture_exclusions.edit"),
                                 removeLabel: settingsStore.localized("settings.gesture_exclusions.remove"),
+                                isEditingDisabled: gestureTargetCaptureController.isCapturing,
                                 onEdit: { edit(rule.application) },
                                 onRemove: { settingsStore.removeGestureExclusionRule(id: rule.id) }
                             )
@@ -118,12 +122,20 @@ struct GestureExclusionsSection: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingRunningApplicationPicker) {
+        .sheet(
+            isPresented: $isShowingRunningApplicationPicker,
+            onDismiss: {
+                if let application = pendingApplicationToEdit {
+                    pendingApplicationToEdit = nil
+                    edit(application)
+                }
+            }
+        ) {
             RunningApplicationPickerSheet(
                 settingsStore: settingsStore,
                 onSelect: { application in
+                    pendingApplicationToEdit = application
                     isShowingRunningApplicationPicker = false
-                    edit(application)
                 },
                 onCancel: {
                     isShowingRunningApplicationPicker = false
@@ -143,7 +155,7 @@ struct GestureExclusionsSection: View {
                 }
             )
         }
-        .onChange(of: gestureTargetCaptureController.capturedApplication) { _, capturedApplication in
+        .onChange(of: gestureTargetCaptureController.capturedApplication, initial: true) { _, capturedApplication in
             guard let capturedApplication else { return }
             edit(capturedApplication)
             gestureTargetCaptureController.clearResult()
@@ -184,6 +196,8 @@ struct GestureExclusionsSection: View {
         case .selected(let selections):
             if selections.isEmpty {
                 settingsStore.localized("settings.gesture_exclusions.summary.none")
+            } else if selections.count == 1 {
+                settingsStore.localized("settings.gesture_exclusions.summary.selected_one")
             } else {
                 String(
                     format: settingsStore.localized("settings.gesture_exclusions.summary.selected_format"),
@@ -201,11 +215,33 @@ struct GestureExclusionsSection: View {
         panel.canChooseFiles = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
 
-        guard panel.runModal() == .OK, let url = panel.url else {
-            return
+        let handleResponse: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else {
+                return
+            }
+            edit(
+                GestureExcludedApplication(
+                    bundleURL: url,
+                    bundleIdentifier: Bundle(url: url)?.bundleIdentifier,
+                    displayName: applicationDisplayName(for: url)
+                )
+            )
         }
 
-        edit(GestureExcludedApplication(bundleURL: url, bundleIdentifier: Bundle(url: url)?.bundleIdentifier, displayName: applicationDisplayName(for: url)))
+        if let hostWindow = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: hostWindow) { response in
+                panel.orderOut(nil)
+                Task { @MainActor in
+                    handleResponse(response)
+                }
+            }
+        } else {
+            panel.begin { response in
+                Task { @MainActor in
+                    handleResponse(response)
+                }
+            }
+        }
     }
 }
 
@@ -221,6 +257,7 @@ struct GestureExclusionRuleRow: View {
     let summary: String
     let editLabel: String
     let removeLabel: String
+    var isEditingDisabled: Bool = false
     let onEdit: () -> Void
     let onRemove: () -> Void
 
@@ -244,6 +281,7 @@ struct GestureExclusionRuleRow: View {
                 Image(systemName: "slider.horizontal.3")
             }
             .buttonStyle(.borderless)
+            .disabled(isEditingDisabled)
             .help(editLabel)
             .accessibilityLabel(editLabel)
 
@@ -414,6 +452,7 @@ struct GestureExclusionRuleEditorSheet: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .accessibilityLabel(settingsStore.localized("settings.gesture_exclusions.editor.title"))
 
             if editorMode == .selected {
                 ScrollView {
@@ -514,12 +553,28 @@ enum GestureExclusionEditorMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+@MainActor
+private final class ApplicationIconCache {
+    static let shared = ApplicationIconCache()
+    private let cache = NSCache<NSString, NSImage>()
+
+    func icon(forPath path: String) -> NSImage {
+        let key = path as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
 struct ApplicationIcon: View {
     let application: GestureExcludedApplication
     let size: CGFloat
 
     var body: some View {
-        Image(nsImage: NSWorkspace.shared.icon(forFile: application.bundleURL.path))
+        Image(nsImage: ApplicationIconCache.shared.icon(forPath: application.bundleURL.path))
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: size, height: size)

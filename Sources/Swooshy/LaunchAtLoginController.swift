@@ -20,23 +20,36 @@ final class LaunchAtLoginController {
                 try SMAppService.mainApp.unregister()
             }
 
-            refresh()
+            refresh(using: localize)
         } catch {
-            refresh()
-            statusMessage = localize("settings.launch_at_login.error")
+            refresh(using: localize)
+            if statusMessage == nil {
+                statusMessage = localize("settings.launch_at_login.error")
+            }
             DebugLog.error(DebugLog.settings, "Failed to update launch-at-login state: \(error.localizedDescription)")
         }
     }
 
     func refresh(localize: ((String) -> String)? = nil) {
-        isEnabled = SMAppService.mainApp.status == .enabled
+        let status = SMAppService.mainApp.status
+        isEnabled = status == .enabled
 
         guard let localize else {
             statusMessage = nil
             return
         }
 
-        switch SMAppService.mainApp.status {
+        updateStatusMessage(for: status, localize: localize)
+    }
+
+    private func refresh(using localize: (String) -> String) {
+        let status = SMAppService.mainApp.status
+        isEnabled = status == .enabled
+        updateStatusMessage(for: status, localize: localize)
+    }
+
+    private func updateStatusMessage(for status: SMAppService.Status, localize: (String) -> String) {
+        switch status {
         case .requiresApproval:
             statusMessage = localize("settings.launch_at_login.requires_approval")
         default:

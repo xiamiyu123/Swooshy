@@ -52,7 +52,7 @@ struct WelcomeWindowControllerTests {
         #expect(dockSwitchPage.title == "Dock Gestures: Switch Windows for the Same App")
         #expect(titleBarHorizontalPage.bullets.count == 3)
         #expect(titleBarHorizontalPage.bullets[2].contains("real window"))
-        #expect(cornerSnapPage.title == "Title Bar Gestures: Corner Snap Mode")
+        #expect(cornerSnapPage.title == "Corner Snap Mode")
         #expect(cornerSnapPage.bullets.count == 3)
         #expect(cornerSnapPage.message.contains("title bar or Dock"))
         #expect(cornerSnapPage.bullets[0].contains("0.2 seconds"))
@@ -183,14 +183,13 @@ struct WelcomeWindowControllerTests {
     }
 
     private func makeSettingsStore() -> SettingsStore {
-        SettingsStore(userDefaults: makeDefaults())
+        SettingsStore(userDefaults: makeDefaults(), syncsGlobalLocalization: false)
     }
 
+    private let defaultsPool = ScopedUserDefaultsPool()
+
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "Swooshy.WelcomeWindowControllerTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        defaultsPool.make(prefix: "Swooshy.WelcomeWindowControllerTests")
     }
 
     private func makeViewModel(

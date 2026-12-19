@@ -9,6 +9,8 @@ struct SwooshyApp {
 
         application.setActivationPolicy(.accessory)
         application.delegate = delegate
-        application.run()
+        withExtendedLifetime(delegate) {
+            application.run()
+        }
     }
 }

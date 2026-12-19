@@ -44,17 +44,24 @@ final class WindowFrameDiagnostics {
         sleep: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         readAXFrame: @escaping @MainActor (AXUIElement) async -> CGRect? = { window in
             let handle = DiagnosticAXWindow(element: window)
-            return await Task.detached(priority: .utility) {
+            let task = Task.detached(priority: .utility) {
+                guard !Task.isCancelled else { return nil as CGRect? }
                 guard
                     let position = AXAttributeReader.point(kAXPositionAttribute as CFString, from: handle.element),
+                    !Task.isCancelled,
                     let size = AXAttributeReader.size(kAXSizeAttribute as CFString, from: handle.element)
                 else { return nil as CGRect? }
                 return CGRect(origin: position, size: size)
-            }.value
+            }
+            return await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
         },
         loadWindows: @escaping () -> [Window]? = {
             (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]])?
-                .compactMap { Window(info: $0) }
+                .compactMap { Window(info: $0, requireNormalLayer: false, maxLayer: Window.standardWindowMaxLayer) }
         },
         log: @escaping (String) -> Void = { DebugLog.debug(DebugLog.windows, $0) }
     ) {
@@ -64,6 +71,16 @@ final class WindowFrameDiagnostics {
         self.readAXFrame = readAXFrame
         self.loadWindows = loadWindows
         self.log = log
+    }
+
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            cancel()
+        }
     }
 
     func target(
@@ -81,6 +98,7 @@ final class WindowFrameDiagnostics {
             windows: windows
         )
         let cgFrame = windows?.first { $0.ownerPID == ownerPID && $0.id == match.windowID }?.frame
+            ?? binding?.frame()
         log(
             "Frame diagnostic target [\(context)] ownerPID=\(ownerPID), " +
             "cgWindowID=\(match.windowID.map(String.init) ?? "nil"), match=\(match.method), " +
@@ -119,20 +137,22 @@ final class WindowFrameDiagnostics {
             "delaysMs=0,16,50,100,200; normal docking writes continue"
         )
         trace.task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.traces.removeAll { $0 === trace } }
+            defer { self?.traces.removeAll { $0 === trace } }
             for delay in [0.0, 0.016, 0.050, 0.100, 0.200] {
-                let remaining = startedAt + delay - self.now()
+                guard let currentSelf = self else { return }
+                let remaining = startedAt + delay - currentSelf.now()
                 if remaining > 0 {
-                    do { try await self.sleep(remaining) } catch { return }
+                    let sleepFn = currentSelf.sleep
+                    do { try await sleepFn(remaining) } catch { return }
                 }
-                guard !Task.isCancelled, self.isEnabled() else { return }
-                let sampleStartedAt = self.now()
+                guard let currentSelf = self, !Task.isCancelled, currentSelf.isEnabled() else { return }
+                let sampleStartedAt = currentSelf.now()
                 let writesBeforeSample = trace.subsequentWriteBatches
-                let axFrame = await self.readAXFrame(target.window)
-                guard !Task.isCancelled, self.isEnabled() else { return }
-                let axReadFinishedAt = self.now()
-                let windows = self.loadWindows()?.filter { $0.ownerPID == target.ownerPID }
+                let readAXFrame = currentSelf.readAXFrame
+                let axFrame = await readAXFrame(target.window)
+                guard let currentSelf = self, !Task.isCancelled, currentSelf.isEnabled() else { return }
+                let axReadFinishedAt = currentSelf.now()
+                let windows = currentSelf.loadWindows()?.filter { $0.ownerPID == target.ownerPID }
                 let cgDescription: String
                 if let windows {
                     if let cgWindow = windows.first(where: { $0.id == target.match.windowID }) {
@@ -145,12 +165,12 @@ final class WindowFrameDiagnostics {
                 } else {
                     cgDescription = "unavailable"
                 }
-                self.log(
+                currentSelf.log(
                     "Frame diagnostic [\(trace.id) \(target.context)] sample: " +
                     "scheduledMs=\(Int(delay * 1000)), elapsedMs=\(Self.ms(sampleStartedAt - startedAt)), " +
                     "AX=\(axFrame.map(NSStringFromRect) ?? "unavailable"), CG=\(cgDescription), " +
                     "axReadMs=\(Self.ms(axReadFinishedAt - sampleStartedAt)), " +
-                    "cgReadMs=\(Self.ms(self.now() - axReadFinishedAt)), " +
+                    "cgReadMs=\(Self.ms(currentSelf.now() - axReadFinishedAt)), " +
                     "subsequentWriteBatches=\(trace.subsequentWriteBatches), " +
                     "writesDuringSample=\(trace.subsequentWriteBatches - writesBeforeSample)"
                 )

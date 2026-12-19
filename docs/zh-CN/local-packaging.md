@@ -8,7 +8,7 @@
 ## 前置条件
 
 - macOS 14+
-- Xcode 16+，或与 Swift 6.3 匹配的命令行工具
+- Xcode 16+，或与 Swift 6.1 匹配的命令行工具
 
 ## 快速开始
 
@@ -44,6 +44,8 @@ open dist/Swooshy.app
 - `APP_NAME`，默认值：`Swooshy.app`
 - `ZIP_NAME`，默认值：`Swooshy-macOS.zip`
 - `APP_VERSION`，默认值：`0.1.0`
+- `APP_BUILD_VERSION`，默认值：`APP_VERSION` 中 `-`/`+` 前的数字版本部分
+- `SWIFT_BUILD_ARCHS`，默认值：未设置，构建当前主机架构
 - `BUNDLE_ID`，默认值：`com.xiamiyu123.swooshy`
 - `REQUIRE_APP_ICON`，默认值：`1`，若找不到应用图标则打包失败
 - `SKIP_CODESIGN=1` 可跳过 ad-hoc 签名

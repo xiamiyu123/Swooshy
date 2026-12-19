@@ -122,7 +122,8 @@ struct GestureExcludedApplication: Codable, Hashable, Identifiable, Sendable {
     ) {
         let canonicalBundleURL = AppIdentity.canonicalBundleURL(from: bundleURL)
         self.bundleURL = canonicalBundleURL
-        self.bundleIdentifier = bundleIdentifier?.isEmpty == false ? bundleIdentifier : nil
+        let trimmedBundleIdentifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.bundleIdentifier = trimmedBundleIdentifier?.isEmpty == false ? trimmedBundleIdentifier : nil
         self.displayName = displayName.isEmpty
             ? canonicalBundleURL.deletingPathExtension().lastPathComponent
             : displayName
@@ -133,6 +134,24 @@ struct GestureExcludedApplication: Codable, Hashable, Identifiable, Sendable {
             bundleURL: appIdentity.bundleURL,
             bundleIdentifier: appIdentity.bundleIdentifier,
             displayName: appIdentity.localizedName
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case bundleURL
+        case bundleIdentifier
+        case displayName
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let bundleURL = try container.decode(URL.self, forKey: .bundleURL)
+        let bundleIdentifier = try container.decodeIfPresent(String.self, forKey: .bundleIdentifier)
+        let displayName = try container.decode(String.self, forKey: .displayName)
+        self.init(
+            bundleURL: bundleURL,
+            bundleIdentifier: bundleIdentifier,
+            displayName: displayName
         )
     }
 

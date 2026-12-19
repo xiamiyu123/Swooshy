@@ -1,4 +1,5 @@
 import ApplicationServices
+import Darwin
 import Testing
 @testable import Swooshy
 
@@ -12,5 +13,12 @@ struct AccessibilityAttributeReaderTests {
         let invalidElement = AXUIElementCreateApplication(-1)
 
         #expect(AXAttributeReader.window(containing: invalidElement) == nil)
+    }
+
+    @Test
+    func axUIElementGetWindowSymbolResolvesWithRTLDDefault() {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        #expect(dlsym(rtldDefault, "_AXUIElementGetWindow") != nil)
+        #expect(AXAttributeReader.windowIdentifier(of: AXUIElementCreateApplication(-1)) == nil)
     }
 }

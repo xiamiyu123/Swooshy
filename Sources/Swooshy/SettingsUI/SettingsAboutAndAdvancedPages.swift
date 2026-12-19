@@ -48,6 +48,7 @@ struct AdvancedSettingsPage: View {
                     settingsStore.localized("settings.advanced.reverse_cancel.enabled"),
                     isOn: $settingsStore.reverseCancelEnabled
                 )
+                .disabled(!settingsStore.executeGestureOnRelease)
 
                 SensitivitySlider(
                     label: settingsStore.localized("settings.advanced.reverse_cancel_sensitivity.label"),
@@ -55,7 +56,7 @@ struct AdvancedSettingsPage: View {
                     lowLabel: settingsStore.localized("settings.advanced.sensitivity.low"),
                     highLabel: settingsStore.localized("settings.advanced.sensitivity.high")
                 )
-                .disabled(!settingsStore.reverseCancelEnabled)
+                .disabled(!settingsStore.executeGestureOnRelease || !settingsStore.reverseCancelEnabled)
 
                 SettingsHintGroup {
                     Text(settingsStore.localized("settings.advanced.reverse_cancel.footer"))
@@ -127,6 +128,7 @@ struct AboutSettingsPage: View {
     @Bindable var settingsStore: SettingsStore
     let model: AboutPageModel
     @State private var updateState = AboutUpdateState.manualCheck
+    @State private var updateCheckTask: Task<Void, Never>?
 
     var body: some View {
         SettingsPageContainer {
@@ -145,7 +147,9 @@ struct AboutSettingsPage: View {
                         Text(
                             String(
                                 format: settingsStore.localized("settings.about.version_format"),
-                                model.versionText
+                                model.currentVersion == nil
+                                    ? settingsStore.localized("about.version.development_build")
+                                    : model.versionText
                             )
                         )
                         .font(.subheadline)
@@ -193,16 +197,27 @@ struct AboutSettingsPage: View {
                 updateState = .updateAvailable
             }
         }
+        .onDisappear {
+            updateCheckTask?.cancel()
+            updateCheckTask = nil
+            if updateState == .checking {
+                updateState = .manualCheck
+            }
+        }
     }
 
     private func checkForUpdates() {
+        updateCheckTask?.cancel()
         updateState = .checking
-        Task {
+        updateCheckTask = Task {
             let nextState = await AboutUpdateChecker.checkLatestRelease(
                 currentVersion: model.currentVersion
             )
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 updateState = nextState
+                updateCheckTask = nil
             }
         }
     }

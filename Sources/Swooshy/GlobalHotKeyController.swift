@@ -86,6 +86,14 @@ struct CarbonHotKeyEventHandler: HotKeyEventHandling {
 
 @MainActor
 final class GlobalHotKeyController {
+    private final class CallbackBox {
+        weak var controller: GlobalHotKeyController?
+
+        init(controller: GlobalHotKeyController) {
+            self.controller = controller
+        }
+    }
+
     private let windowActionRunner: WindowActionRunning
     private let alertPresenter: AlertPresenting
     private let settingsStore: SettingsStore
@@ -93,9 +101,13 @@ final class GlobalHotKeyController {
     private let hotKeyRegistrar: HotKeyRegistering
     private let eventHandling: HotKeyEventHandling
     private var eventHandlerRef: EventHandlerRef?
+    private var eventHandlerUserData: UnsafeMutableRawPointer?
     private var eventHandlerInstalled = false
     private var hotKeyRefs: [EventHotKeyRef?] = []
     private var hasShownPermissionHint = false
+    private var isSuspendedForShortcutRecording = false
+    private var isShutDown = false
+    private var activeActionTask: Task<Void, Never>?
     private var settingsObserver: NSObjectProtocol?
 
     init(
@@ -133,6 +145,10 @@ final class GlobalHotKeyController {
     }
 
     func shutdown() {
+        isShutDown = true
+        isSuspendedForShortcutRecording = false
+        activeActionTask?.cancel()
+        activeActionTask = nil
         if let settingsObserver {
             NotificationCenter.default.removeObserver(settingsObserver)
             self.settingsObserver = nil
@@ -144,27 +160,36 @@ final class GlobalHotKeyController {
             eventHandling.removeEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil
         }
+        if let eventHandlerUserData {
+            let box = Unmanaged<CallbackBox>.fromOpaque(eventHandlerUserData).takeUnretainedValue()
+            box.controller = nil
+            Unmanaged<CallbackBox>.fromOpaque(eventHandlerUserData).release()
+            self.eventHandlerUserData = nil
+        }
         eventHandlerInstalled = false
         registrationStatusStore.clear()
     }
 
     private func installEventHandler() {
-        let selfPointer = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        let userData = Unmanaged.passRetained(CallbackBox(controller: self)).toOpaque()
 
         let status = eventHandling.installHotKeyPressedHandler(
             Self.eventHandler,
-            userData: selfPointer,
+            userData: userData,
             eventHandlerRef: &eventHandlerRef
         )
 
         guard status == noErr else {
+            Unmanaged<CallbackBox>.fromOpaque(userData).release()
             eventHandlerRef = nil
+            eventHandlerUserData = nil
             eventHandlerInstalled = false
             registrationStatusStore.markHandlerUnavailable()
             DebugLog.error(DebugLog.hotkeys, "Failed to install global hotkey event handler; status \(status)")
             return
         }
 
+        eventHandlerUserData = userData
         eventHandlerInstalled = true
     }
 
@@ -185,7 +210,27 @@ final class GlobalHotKeyController {
         }
     }
 
+    func setSuspendedForShortcutRecording(_ suspended: Bool) {
+        guard !isShutDown else { return }
+        guard suspended != isSuspendedForShortcutRecording else {
+            return
+        }
+        isSuspendedForShortcutRecording = suspended
+        if suspended {
+            unregisterHotKeys()
+            DebugLog.info(DebugLog.hotkeys, "Suspended global hotkeys while recording shortcut")
+        } else {
+            syncRegisteredHotKeys()
+        }
+    }
+
     private func syncRegisteredHotKeys() {
+        guard !isShutDown else { return }
+        if isSuspendedForShortcutRecording {
+            unregisterHotKeys()
+            return
+        }
+
         unregisterHotKeys()
         registrationStatusStore.clear()
 
@@ -195,8 +240,14 @@ final class GlobalHotKeyController {
         }
 
         guard eventHandlerInstalled else {
-            registrationStatusStore.markHandlerUnavailable()
-            DebugLog.error(DebugLog.hotkeys, "Skipping global hotkey registration because event handler is unavailable")
+            installEventHandler()
+            guard eventHandlerInstalled else {
+                registrationStatusStore.markHandlerUnavailable()
+                DebugLog.error(DebugLog.hotkeys, "Skipping global hotkey registration because event handler is unavailable")
+                return
+            }
+            DebugLog.info(DebugLog.hotkeys, "Registering global hotkeys")
+            registerHotKeys()
             return
         }
 
@@ -256,8 +307,8 @@ final class GlobalHotKeyController {
     }
 
     private func handleHotKey(withID identifier: UInt32) {
-        guard settingsStore.hotKeysEnabled else { return }
-        guard let action = WindowAction(rawValue: Int(identifier - 1)) else { return }
+        guard !isShutDown, !isSuspendedForShortcutRecording, settingsStore.hotKeysEnabled else { return }
+        guard identifier > 0, let action = WindowAction(rawValue: Int(identifier - 1)) else { return }
         let actionTitle = action.title(preferredLanguages: settingsStore.preferredLanguages)
         guard settingsStore.isWindowActionAvailable(action) else {
             DebugLog.info(
@@ -268,14 +319,19 @@ final class GlobalHotKeyController {
         }
         DebugLog.info(DebugLog.hotkeys, "Triggered hotkey for action \(actionTitle)")
 
-        Task { @MainActor [self] in
+        activeActionTask?.cancel()
+        activeActionTask = Task { @MainActor [weak self] in
+            guard let self, !self.isShutDown else { return }
             do {
-                try await windowActionRunner.run(action)
+                try await self.windowActionRunner.run(action)
+                self.hasShownPermissionHint = false
             } catch is CancellationError {
                 return
             } catch let error as WindowManagerError {
-                handleWindowManagerError(error)
+                guard !self.isShutDown else { return }
+                self.handleWindowManagerError(error)
             } catch {
+                guard !self.isShutDown else { return }
                 NSSound.beep()
                 DebugLog.error(DebugLog.hotkeys, "Hot key action failed: \(error.localizedDescription)")
             }
@@ -325,12 +381,15 @@ final class GlobalHotKeyController {
             return OSStatus(eventNotHandledErr)
         }
 
-        let controller = Unmanaged<GlobalHotKeyController>
+        let box = Unmanaged<CallbackBox>
             .fromOpaque(userData)
             .takeUnretainedValue()
+        guard let controller = box.controller else {
+            return OSStatus(eventNotHandledErr)
+        }
 
-        Task { @MainActor in
-            controller.handleHotKey(withID: hotKeyID.id)
+        Task { @MainActor [weak controller] in
+            controller?.handleHotKey(withID: hotKeyID.id)
         }
 
         return noErr

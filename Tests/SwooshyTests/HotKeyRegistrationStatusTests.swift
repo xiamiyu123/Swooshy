@@ -6,6 +6,7 @@ import Testing
 @MainActor
 struct HotKeyRegistrationStatusTests {
     private let displayMoveActions: Set<WindowAction> = [.moveToNextDisplay, .moveToPreviousDisplay]
+    private let defaultsPool = ScopedUserDefaultsPool()
 
     @Test
     func recordsFailedRegistrationsAndClearsAfterSuccessfulResync() async {
@@ -32,6 +33,7 @@ struct HotKeyRegistrationStatusTests {
 
         #expect(registrationStatusStore.failure(for: .maximize) == nil)
         #expect(registrationStatusStore.failures.isEmpty)
+        #expect(registrar.unregisteredCount > 0)
     }
 
     @Test
@@ -159,11 +161,53 @@ struct HotKeyRegistrationStatusTests {
         #expect(registrationStatusStore.issueKind(for: .quitApplication) == .handlerUnavailable)
     }
 
+    @Test
+    func suspendingForShortcutRecordingBlocksRegistrationUntilResumed() async {
+        let settingsStore = makeSettingsStore()
+        let registrar = FakeHotKeyRegistrar()
+        let controller = makeController(
+            settingsStore: settingsStore,
+            hotKeyRegistrar: registrar
+        )
+        defer {
+            controller.shutdown()
+        }
+
+        #expect(registrar.registeredActions.contains(.leftHalf))
+        registrar.registeredActions.removeAll()
+
+        controller.setSuspendedForShortcutRecording(true)
+        settingsStore.experimentalDisplayMoveActionsEnabled = true
+        await yieldForPendingMainActorWork()
+        #expect(registrar.registeredActions.isEmpty)
+
+        controller.setSuspendedForShortcutRecording(false)
+        #expect(registrar.registeredActions.contains(.leftHalf))
+        #expect(Set(registrar.registeredActions).isSuperset(of: displayMoveActions))
+    }
+
+    @Test
+    func resumingShortcutRecordingAfterShutdownDoesNotReregisterHotKeys() {
+        let settingsStore = makeSettingsStore()
+        let registrar = FakeHotKeyRegistrar()
+        let controller = makeController(
+            settingsStore: settingsStore,
+            hotKeyRegistrar: registrar
+        )
+
+        controller.setSuspendedForShortcutRecording(true)
+        registrar.registeredActions.removeAll()
+        controller.shutdown()
+
+        controller.setSuspendedForShortcutRecording(false)
+        #expect(registrar.registeredActions.isEmpty)
+    }
+
     private func makeSettingsStore() -> SettingsStore {
-        let suiteName = "Swooshy.HotKeyRegistrationStatusTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return SettingsStore(userDefaults: defaults)
+        SettingsStore(
+            userDefaults: defaultsPool.make(prefix: "Swooshy.HotKeyRegistrationStatusTests"),
+            syncsGlobalLocalization: false
+        )
     }
 
     private func makeController(
@@ -195,6 +239,8 @@ private final class FakeHotKeyRegistrar: HotKeyRegistering {
 
     var failingActions: Set<WindowAction>
     var registeredActions: [WindowAction] = []
+    private(set) var unregisteredCount = 0
+    private var nextHandle: Int = 1
 
     init(failingActions: Set<WindowAction> = []) {
         self.failingActions = failingActions
@@ -218,11 +264,14 @@ private final class FakeHotKeyRegistrar: HotKeyRegistering {
             return Self.failureStatus
         }
 
-        hotKeyRef = nil
+        hotKeyRef = EventHotKeyRef(bitPattern: nextHandle)
+        nextHandle += 1
         return noErr
     }
 
-    func unregisterHotKey(_ hotKeyRef: EventHotKeyRef) {}
+    func unregisterHotKey(_ hotKeyRef: EventHotKeyRef) {
+        unregisteredCount += 1
+    }
 }
 
 @MainActor

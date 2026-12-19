@@ -83,4 +83,78 @@ struct CGWindowOrderingSnapshotCacheTests {
         #expect(cache.frontToBackWindowDescriptors(forOwnerProcessIdentifier: 42).isEmpty)
         #expect(loadCount == 1)
     }
+
+    @MainActor
+    @Test
+    func topmostWindowRespectsOrderAndFiltersOverlaysAndExcludedPIDs() {
+        let statusLayer = Int(CGWindowLevelForKey(.statusWindow))
+        let dockLayer = Int(CGWindowLevelForKey(.dockWindow))
+        let floatingLayer = Int(CGWindowLevelForKey(.floatingWindow))
+        let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let cache = CGWindowOrderingSnapshotCache(
+            ttl: 0.1,
+            now: { Date(timeIntervalSinceReferenceDate: 30) },
+            loadWindowInfoList: {
+                [
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 1),
+                        kCGWindowNumber as String: NSNumber(value: 101),
+                        kCGWindowLayer as String: NSNumber(value: statusLayer),
+                        kCGWindowAlpha as String: NSNumber(value: 1.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 5),
+                        kCGWindowNumber as String: NSNumber(value: 105),
+                        kCGWindowLayer as String: NSNumber(value: dockLayer),
+                        kCGWindowAlpha as String: NSNumber(value: 1.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 2),
+                        kCGWindowNumber as String: NSNumber(value: 102),
+                        kCGWindowLayer as String: NSNumber(value: 0),
+                        kCGWindowAlpha as String: NSNumber(value: 0.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 6),
+                        kCGWindowNumber as String: NSNumber(value: 106),
+                        kCGWindowLayer as String: NSNumber(value: floatingLayer),
+                        kCGWindowAlpha as String: NSNumber(value: 1.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 3),
+                        kCGWindowNumber as String: NSNumber(value: 103),
+                        kCGWindowLayer as String: NSNumber(value: 0),
+                        kCGWindowAlpha as String: NSNumber(value: 1.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                    [
+                        kCGWindowOwnerPID as String: NSNumber(value: 4),
+                        kCGWindowNumber as String: NSNumber(value: 104),
+                        kCGWindowLayer as String: NSNumber(value: 0),
+                        kCGWindowAlpha as String: NSNumber(value: 1.0),
+                        kCGWindowBounds as String: frame.dictionaryRepresentation,
+                    ],
+                ]
+            }
+        )
+
+        #expect(cache.topmostWindow(atAXPoint: CGPoint(x: 100, y: 100))?.windowID == 106)
+        #expect(
+            cache.topmostWindow(
+                atAXPoint: CGPoint(x: 100, y: 100),
+                excludingProcessIdentifiers: [6]
+            )?.windowID == 103
+        )
+        #expect(
+            cache.topmostWindow(
+                atAXPoint: CGPoint(x: 100, y: 100),
+                excludingProcessIdentifiers: [6, 3]
+            )?.windowID == 104
+        )
+        #expect(cache.topmostWindow(atAXPoint: CGPoint(x: 900, y: 900)) == nil)
+    }
 }

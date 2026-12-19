@@ -38,6 +38,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         rebuildMenu()
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            shutdown()
+        }
+    }
+
     func shutdown() {
         guard !isShuttingDown else { return }
         isShuttingDown = true
@@ -161,15 +171,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         DebugLog.info(DebugLog.app, "Menu triggered action \(actionTitle)")
 
-        Task { @MainActor [self] in
+        Task { @MainActor [weak self] in
+            guard let self, !self.isShuttingDown else { return }
             do {
-                try await windowActionRunner.run(action)
+                try await self.windowActionRunner.run(action)
             } catch is CancellationError {
                 return
             } catch {
+                guard !self.isShuttingDown else { return }
                 DebugLog.error(DebugLog.app, "Menu action failed: \(error.localizedDescription)")
-                alertPresenter.show(
-                    title: settingsStore.localized("alert.window_action_failed.title"),
+                self.alertPresenter.show(
+                    title: self.settingsStore.localized("alert.window_action_failed.title"),
                     message: error.localizedDescription
                 )
             }
@@ -240,12 +252,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let item = NSMenuItem(
                 title: menuTitle(for: entry),
                 action: #selector(runWindowAction(_:)),
-                keyEquivalent: binding.menuKeyEquivalent
+                keyEquivalent: settingsStore.hotKeysEnabled ? binding.menuKeyEquivalent : ""
             )
             item.target = self
             item.representedObject = action
             item.isEnabled = enforcePermissionLock ? false : entry.isEnabled
-            item.keyEquivalentModifierMask = binding.menuModifierFlags
+            item.keyEquivalentModifierMask = settingsStore.hotKeysEnabled ? binding.menuModifierFlags : []
             item.toolTip = menuTooltip(for: entry.hotKeyIssue)
             return item
         case .windowActionGroup:

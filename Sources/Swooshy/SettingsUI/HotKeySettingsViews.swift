@@ -6,6 +6,7 @@ struct HotKeysSection: View {
     @Bindable var settingsStore: SettingsStore
     @Bindable var registrationStatusStore: HotKeyRegistrationStatusStore
     let rows: [HotKeyRowModel]
+    var onShortcutRecordingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -40,7 +41,8 @@ struct HotKeysSection: View {
                             registrationFailureAccessibilityLabel: settingsStore.localized(
                                 "settings.shortcuts.registration_failed.accessibility_label"
                             ),
-                            onChange: { settingsStore.updateHotKeyBinding($0) }
+                            onChange: { settingsStore.updateHotKeyBinding($0) },
+                            onRecordingChanged: onShortcutRecordingChanged
                         )
                     }
 
@@ -129,6 +131,7 @@ struct HotKeyEditorRow: View {
     let registrationFailureTooltip: String
     let registrationFailureAccessibilityLabel: String
     let onChange: (HotKeyBinding) -> Void
+    var onRecordingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -138,7 +141,9 @@ struct HotKeyEditorRow: View {
                 ShortcutRecorderField(
                     binding: row.binding,
                     placeholder: placeholder,
-                    onChange: onChange
+                    accessibilityLabel: row.title,
+                    onChange: onChange,
+                    onRecordingChanged: onRecordingChanged
                 )
                 .frame(width: 160, height: 28)
 
@@ -161,25 +166,26 @@ struct HotKeyRegistrationFailureIndicator: View {
     var body: some View {
         Group {
             if failure != nil {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: .systemRed))
-                    .frame(width: 16, height: 28)
-                    .contentShape(Rectangle())
-                    .help(tooltip)
-                    .onHover { isHovering in
-                        isShowingDetails = isHovering
-                    }
-                    .popover(
-                        isPresented: $isShowingDetails,
-                        arrowEdge: .trailing
-                    ) {
-                        HotKeyRegistrationFailurePopover(
-                            title: accessibilityLabel,
-                            message: tooltip
-                        )
-                    }
-                    .accessibilityLabel(accessibilityLabel)
+                Button {
+                    isShowingDetails.toggle()
+                } label: {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: .systemRed))
+                        .frame(width: 16, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(
+                    isPresented: $isShowingDetails,
+                    arrowEdge: .trailing
+                ) {
+                    HotKeyRegistrationFailurePopover(
+                        title: accessibilityLabel,
+                        message: tooltip
+                    )
+                }
+                .accessibilityLabel(accessibilityLabel)
             } else {
                 Color.clear
                     .frame(width: 16, height: 28)
@@ -232,10 +238,14 @@ enum HotKeyDisplayFormatter {
 struct ShortcutRecorderField: NSViewRepresentable {
     let binding: HotKeyBinding
     let placeholder: String
+    var accessibilityLabel: String = ""
     let onChange: (HotKeyBinding) -> Void
+    var onRecordingChanged: (Bool) -> Void = { _ in }
 
     func makeNSView(context: Context) -> ShortcutRecorderControl {
         let control = ShortcutRecorderControl()
+        control.accessibilityLabelText = accessibilityLabel
+        control.onRecordingChanged = onRecordingChanged
         control.onChange = { key, modifiers in
             onChange(
                 HotKeyBinding(
@@ -252,9 +262,13 @@ struct ShortcutRecorderField: NSViewRepresentable {
         if nsView.placeholder != placeholder {
             nsView.placeholder = placeholder
         }
+        if nsView.accessibilityLabelText != accessibilityLabel {
+            nsView.accessibilityLabelText = accessibilityLabel
+        }
         if nsView.binding != binding {
             nsView.binding = binding
         }
+        nsView.onRecordingChanged = onRecordingChanged
         nsView.onChange = { key, modifiers in
             onChange(
                 HotKeyBinding(
@@ -275,12 +289,22 @@ final class ShortcutRecorderControl: NSControl {
         }
     }
 
-    var placeholder = ""
+    var placeholder = "" {
+        didSet {
+            guard placeholder != oldValue else { return }
+            updateDisplay()
+        }
+    }
+    var accessibilityLabelText = ""
     var onChange: ((ShortcutKey, ShortcutModifierSet) -> Void)?
+    var onRecordingChanged: ((Bool) -> Void)?
 
     private let label = NSTextField(labelWithString: "")
+    nonisolated(unsafe) private var windowResignKeyObserver: NSObjectProtocol?
     private var isRecording = false {
         didSet {
+            guard isRecording != oldValue else { return }
+            onRecordingChanged?(isRecording)
             updateAppearance()
             updateDisplay()
         }
@@ -325,37 +349,113 @@ final class ShortcutRecorderControl: NSControl {
         label.needsDisplay = true
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(windowResignKeyObserver)
+            self.windowResignKeyObserver = nil
+        }
+        guard let window else {
+            if isRecording {
+                isRecording = false
+            }
+            return
+        }
+        windowResignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isRecording else { return }
+                self.isRecording = false
+            }
+        }
+    }
+
+    deinit {
+        if let windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(windowResignKeyObserver)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
+        guard window?.makeFirstResponder(self) == true else {
+            return
+        }
         isRecording = true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording else {
+            return super.performKeyEquivalent(with: event)
+        }
+        return handleRecordingKeyEvent(event)
     }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {
+            let disallowedModifiers: NSEvent.ModifierFlags = [.command, .option, .control]
+            let isActivationKey = event.keyCode == UInt16(kVK_Space) || event.keyCode == UInt16(kVK_Return)
+            if isActivationKey && event.modifierFlags.intersection(disallowedModifiers).isEmpty {
+                isRecording = true
+                return
+            }
             super.keyDown(with: event)
             return
         }
+        _ = handleRecordingKeyEvent(event)
+    }
 
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .button
+    }
+
+    override func accessibilityLabel() -> String? {
+        if !accessibilityLabelText.isEmpty {
+            return accessibilityLabelText
+        }
+        return placeholder.isEmpty ? label.stringValue : placeholder
+    }
+
+    override func accessibilityValue() -> Any? {
+        isRecording ? placeholder : label.stringValue
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard window?.makeFirstResponder(self) == true else {
+            return false
+        }
+        isRecording = true
+        return true
+    }
+
+    private func handleRecordingKeyEvent(_ event: NSEvent) -> Bool {
         if event.keyCode == UInt16(kVK_Escape) {
             cancelRecording()
-            return
+            return true
         }
 
         guard let key = ShortcutKey(keyCode: event.keyCode) else {
             NSSound.beep()
-            return
+            return true
         }
 
         guard let modifiers = ShortcutModifierSet(
             eventFlags: event.modifierFlags
         ) else {
             NSSound.beep()
-            return
+            return true
         }
 
         onChange?(key, modifiers)
         isRecording = false
         window?.makeFirstResponder(nil)
+        return true
     }
 
     override func resignFirstResponder() -> Bool {
@@ -386,7 +486,9 @@ final class ShortcutRecorderControl: NSControl {
     }
 
     private func updateAppearance() {
-        layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        layer?.borderColor = (isRecording ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderColor = (isRecording ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+        }
     }
 }

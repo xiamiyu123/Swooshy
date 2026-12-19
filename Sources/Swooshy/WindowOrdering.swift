@@ -69,14 +69,31 @@ struct WindowOrdering {
 
         if
             let windowID = windowDescriptor.windowID,
+            windowID != kCGNullWindowID,
             let orderedWindowID = orderedDescriptor.windowID,
-            windowID == orderedWindowID
+            orderedWindowID != kCGNullWindowID
         {
+            guard windowID == orderedWindowID else {
+                return nil
+            }
+            guard
+                !windowFrame.isNull, !windowFrame.isEmpty,
+                !orderedFrame.isNull, !orderedFrame.isEmpty
+            else {
+                return 1_000_000
+            }
             return frameMatchScore(
                 windowFrame,
                 orderedFrame,
                 baseScore: 1_000_000
             )
+        }
+
+        guard
+            !windowFrame.isNull, !windowFrame.isEmpty,
+            !orderedFrame.isNull, !orderedFrame.isEmpty
+        else {
+            return nil
         }
 
         if framesAreClose(windowFrame, orderedFrame) {
@@ -100,7 +117,13 @@ struct WindowOrdering {
     }
 
     private func frameMatchScore(_ lhs: CGRect, _ rhs: CGRect, baseScore: Int) -> Int {
-        baseScore - Int(frameDelta(lhs, rhs).rounded(.down))
+        let delta = frameDelta(lhs, rhs)
+        guard delta.isFinite else {
+            return baseScore
+        }
+        let rounded = delta.rounded(.down)
+        let clamped = min(max(rounded, 0), CGFloat(baseScore))
+        return baseScore - Int(clamped)
     }
 
     private func framesAreClose(_ lhs: CGRect, _ rhs: CGRect) -> Bool {

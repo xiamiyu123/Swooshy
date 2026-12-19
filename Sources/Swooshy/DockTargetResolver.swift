@@ -59,6 +59,7 @@ struct DockSnapshotCachePolicy: Equatable {
 @MainActor
 protocol DockMinimizedWindowBindingManaging: AnyObject {
     func minimizedWindowSnapshotsEligibleForDockBinding() -> [WindowRecordSnapshot]
+    func unboundMinimizedWindowSnapshots() -> [WindowRecordSnapshot]
     func bindDockMinimizedHandle(_ handle: DockMinimizedItemHandle, to windowIdentity: WindowIdentity)
     func unbindDockMinimizedHandle(_ handle: DockMinimizedItemHandle)
     func windowSnapshot(for identity: WindowIdentity) -> WindowRecordSnapshot?
@@ -70,6 +71,19 @@ final class MinimizedDockLedger {
         let token: DockElementToken
         let element: AXUIElement
         let frame: CGRect
+        let title: String?
+
+        init(
+            token: DockElementToken,
+            element: AXUIElement,
+            frame: CGRect,
+            title: String? = nil
+        ) {
+            self.token = token
+            self.element = element
+            self.frame = frame
+            self.title = title
+        }
     }
 
     private struct Entry {
@@ -77,6 +91,7 @@ final class MinimizedDockLedger {
         var token: DockElementToken
         var element: AXUIElement
         var frame: CGRect
+        var title: String?
         var resolvedWindowIdentity: WindowIdentity?
     }
 
@@ -89,44 +104,51 @@ final class MinimizedDockLedger {
         entries = []
     }
 
+    @discardableResult
     func reconcile(
         with items: [SnapshotItem],
         registry: DockMinimizedWindowBindingManaging
-    ) {
-        // Tokens fall back to CFHash(element) when no CGWindowID is available, so two
-        // minimized items without window IDs can collide. Keep the first entry per token
-        // rather than trapping on duplicates.
-        let previousEntriesByToken = Dictionary(
-            entries.map { ($0.token, $0) },
-            uniquingKeysWith: { existing, _ in existing }
-        )
-        let availableSnapshots = registry.minimizedWindowSnapshotsEligibleForDockBinding()
-        var availableIterator = availableSnapshots.makeIterator()
+    ) -> [DockMinimizedItemHandle] {
+        // Group previous entries by token in order so colliding CFHash fallback tokens
+        // preserve distinct handles per item instead of dropping duplicates.
+        var previousEntriesByToken: [DockElementToken: [Entry]] = [:]
+        for entry in entries {
+            previousEntriesByToken[entry.token, default: []].append(entry)
+        }
         var nextEntries: [Entry] = []
+        var reconciledHandles: [DockMinimizedItemHandle] = []
+        reconciledHandles.reserveCapacity(items.count)
 
         for item in items {
-            if var previousEntry = previousEntriesByToken[item.token] {
+            if var queue = previousEntriesByToken[item.token], !queue.isEmpty {
+                var previousEntry = queue.removeFirst()
+                previousEntriesByToken[item.token] = queue
                 previousEntry.element = item.element
                 previousEntry.frame = item.frame
+                previousEntry.title = item.title
+                if let existingIdentity = previousEntry.resolvedWindowIdentity {
+                    if let snapshot = registry.windowSnapshot(for: existingIdentity), snapshot.isMinimized {
+                        // Still validly bound to a minimized window.
+                    } else {
+                        registry.unbindDockMinimizedHandle(previousEntry.handle)
+                        previousEntry.resolvedWindowIdentity = nil
+                    }
+                }
                 nextEntries.append(previousEntry)
+                reconciledHandles.append(previousEntry.handle)
                 continue
             }
 
-            let handle = DockMinimizedItemHandle()
-            let resolvedWindowIdentity = availableIterator.next()?.identity
-            if let resolvedWindowIdentity {
-                registry.bindDockMinimizedHandle(handle, to: resolvedWindowIdentity)
-            }
-
-            nextEntries.append(
-                Entry(
-                    handle: handle,
-                    token: item.token,
-                    element: item.element,
-                    frame: item.frame,
-                    resolvedWindowIdentity: resolvedWindowIdentity
-                )
+            let newEntry = Entry(
+                handle: DockMinimizedItemHandle(),
+                token: item.token,
+                element: item.element,
+                frame: item.frame,
+                title: item.title,
+                resolvedWindowIdentity: nil
             )
+            nextEntries.append(newEntry)
+            reconciledHandles.append(newEntry.handle)
         }
 
         let liveHandles = Set(nextEntries.map(\.handle))
@@ -134,7 +156,77 @@ final class MinimizedDockLedger {
             registry.unbindDockMinimizedHandle(previousEntry.handle)
         }
 
+        var remainingObserved = registry.minimizedWindowSnapshotsEligibleForDockBinding()
+        var remainingAllUnbound = registry.unboundMinimizedWindowSnapshots()
+
+        // Pass 1: Bind unique title matches across all unresolved items first so
+        // an earlier untitled/startup item cannot greedily steal a titled window.
+        var unresolvedTitleCounts: [String: Int] = [:]
+        for entry in nextEntries where entry.resolvedWindowIdentity == nil {
+            let trimmedTitle = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmedTitle.isEmpty else { continue }
+            unresolvedTitleCounts[trimmedTitle, default: 0] += 1
+        }
+
+        for index in nextEntries.indices where nextEntries[index].resolvedWindowIdentity == nil {
+            let trimmedTitle = nextEntries[index].title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmedTitle.isEmpty, unresolvedTitleCounts[trimmedTitle] == 1 else {
+                continue
+            }
+
+            var combinedCandidates: [WindowRecordSnapshot] = []
+            var seenIdentities: Set<WindowIdentity> = []
+            for candidate in remainingAllUnbound + remainingObserved {
+                if seenIdentities.insert(candidate.identity).inserted {
+                    combinedCandidates.append(candidate)
+                }
+            }
+            guard let matched = uniqueTitleMatch(for: trimmedTitle, in: combinedCandidates) else {
+                continue
+            }
+
+            let handle = nextEntries[index].handle
+            nextEntries[index].resolvedWindowIdentity = matched.identity
+            registry.bindDockMinimizedHandle(handle, to: matched.identity)
+            remainingObserved.removeAll { $0.identity == matched.identity }
+            remainingAllUnbound.removeAll { $0.identity == matched.identity }
+        }
+
+        // Pass 2: Chronological fallback for remaining unresolved items using
+        // observed minimized windows that were not claimed by title.
+        for index in nextEntries.indices where nextEntries[index].resolvedWindowIdentity == nil {
+            guard let matched = remainingObserved.first else {
+                break
+            }
+
+            let handle = nextEntries[index].handle
+            nextEntries[index].resolvedWindowIdentity = matched.identity
+            registry.bindDockMinimizedHandle(handle, to: matched.identity)
+            remainingObserved.removeAll { $0.identity == matched.identity }
+            remainingAllUnbound.removeAll { $0.identity == matched.identity }
+        }
+
         entries = nextEntries
+        return reconciledHandles
+    }
+
+    private func uniqueTitleMatch(
+        for trimmedTitle: String,
+        in candidates: [WindowRecordSnapshot]
+    ) -> WindowRecordSnapshot? {
+        let exactMatches = candidates.filter { $0.title == trimmedTitle }
+        if !exactMatches.isEmpty {
+            return exactMatches.count == 1 ? exactMatches[0] : nil
+        }
+
+        let appNameMatches = candidates.filter {
+            $0.title.isEmpty && $0.appIdentity.localizedName == trimmedTitle
+        }
+        if appNameMatches.count == 1 {
+            return appNameMatches[0]
+        }
+
+        return nil
     }
 
     func target(
@@ -147,7 +239,8 @@ final class MinimizedDockLedger {
 
         guard
             let windowIdentity = entry.resolvedWindowIdentity,
-            let snapshot = registry.windowSnapshot(for: windowIdentity)
+            let snapshot = registry.windowSnapshot(for: windowIdentity),
+            snapshot.isMinimized
         else {
             return .unresolvedDockMinimizedItem(handle)
         }
@@ -168,6 +261,7 @@ final class MinimizedDockLedger {
             return false
         }
 
+        AXAttributeReader.configureMessagingTimeout(for: entry.element)
         return AXUIElementPerformAction(entry.element, kAXPressAction as CFString) == .success
     }
 }
@@ -293,11 +387,11 @@ final class DockTargetResolver: DockTargetResolving {
                 withBundleIdentifier: "com.apple.dock"
             ).first
         else {
-            return true
+            return false
         }
 
         guard let hitProcessIdentifier = AXAttributeReader.processIdentifier(at: appKitPoint) else {
-            return true
+            return false
         }
 
         return hitProcessIdentifier == dockProcess.processIdentifier
@@ -316,9 +410,6 @@ final class DockTargetResolver: DockTargetResolving {
                 now < cachedSnapshot.regionExpiresAt,
                 !cachedSnapshot.snapshot.containsApproximateDockRegion(appKitPoint)
             {
-                if cachePolicy.shouldPreheat(now: now, candidateExpiresAt: cachedSnapshot.candidateExpiresAt) {
-                    startPreheatIfNeeded()
-                }
                 return cachedSnapshot.snapshot
             }
         }
@@ -360,7 +451,9 @@ final class DockTargetResolver: DockTargetResolving {
     }
 
     private func rebuildDockSnapshot() -> DockHoverSnapshot {
-        let dockElements = readableDockElements()
+        guard let dockElements = readableDockElements() else {
+            return cachedSnapshot?.snapshot ?? DockHoverSnapshot(candidates: [])
+        }
         guard !dockElements.isEmpty else {
             return emptyDockSnapshot()
         }
@@ -370,7 +463,7 @@ final class DockTargetResolver: DockTargetResolving {
 
         for dockElement in dockElements {
             let appKitFrame = dockElement.frame
-            let token = DockElementToken(element: dockElement.element)
+            let token = DockElementToken(dockItemElement: dockElement.element)
 
             switch dockElement.subrole {
             case "AXApplicationDockItem":
@@ -393,7 +486,8 @@ final class DockTargetResolver: DockTargetResolving {
                     MinimizedDockLedger.SnapshotItem(
                         token: token,
                         element: dockElement.element,
-                        frame: appKitFrame
+                        frame: appKitFrame,
+                        title: dockElement.title
                     )
                 )
             default:
@@ -401,7 +495,7 @@ final class DockTargetResolver: DockTargetResolving {
             }
         }
 
-        minimizedDockLedger.reconcile(with: minimizedItems, registry: registry)
+        let reconciledHandles = minimizedDockLedger.reconcile(with: minimizedItems, registry: registry)
 
         let liveAppTokens = Set(appItems.map(\.token))
         appHandlesByToken = appHandlesByToken.filter { liveAppTokens.contains($0.key) }
@@ -421,11 +515,7 @@ final class DockTargetResolver: DockTargetResolving {
             )
         }
 
-        for minimizedItem in minimizedItems {
-            guard let handle = minimizedDockLedger.handle(for: minimizedItem.token) else {
-                continue
-            }
-
+        for (minimizedItem, handle) in zip(minimizedItems, reconciledHandles) {
             guard let target = minimizedDockLedger.target(for: handle, registry: registry) else {
                 continue
             }
@@ -445,28 +535,42 @@ final class DockTargetResolver: DockTargetResolving {
         let element: AXUIElement
         let subrole: String
         let frame: CGRect
+        let title: String?
     }
 
     private func dockElementFrames() -> [CGRect] {
-        readableDockElements().map(\.frame)
+        readableDockElements()?.map(\.frame) ?? []
     }
 
-    private func readableDockElements() -> [ReadableDockElement] {
+    private func readableDockElements() -> [ReadableDockElement]? {
         guard AXIsProcessTrusted() else {
-            return []
+            return nil
         }
 
         guard let dockProcess = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
-            return []
+            return nil
         }
 
         let dockElement = AXAttributeReader.applicationElement(for: dockProcess.processIdentifier)
-        guard let dockList = AXAttributeReader.elements(kAXChildrenAttribute as CFString, from: dockElement).first else {
+        guard case .success(let dockChildren) = AXAttributeReader.elementArray(kAXChildrenAttribute as CFString, from: dockElement) else {
+            return nil
+        }
+        guard let dockList = dockChildren.first(where: {
+            AXAttributeReader.string(kAXRoleAttribute as CFString, from: $0) == kAXListRole as String
+        }) ?? dockChildren.first else {
             return []
         }
 
-        let geometry = ScreenGeometry(screenFrames: NSScreen.screens.map(\.frame))
-        return AXAttributeReader.elements(kAXChildrenAttribute as CFString, from: dockList).compactMap { item in
+        guard case .success(let listChildren) = AXAttributeReader.elementArray(kAXChildrenAttribute as CFString, from: dockList) else {
+            return nil
+        }
+
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            return nil
+        }
+        let geometry = ScreenGeometry(screenFrames: screens.map(\.frame))
+        return listChildren.compactMap { item in
             let subrole = AXAttributeReader.string(kAXSubroleAttribute as CFString, from: item) ?? ""
             guard subrole == "AXApplicationDockItem" || subrole == "AXMinimizedWindowDockItem" else {
                 return nil
@@ -479,12 +583,17 @@ final class DockTargetResolver: DockTargetResolving {
                 return nil
             }
 
+            let title = subrole == "AXMinimizedWindowDockItem"
+                ? AXAttributeReader.string(kAXTitleAttribute as CFString, from: item)
+                : nil
+
             return ReadableDockElement(
                 element: item,
                 subrole: subrole,
                 frame: geometry.appKitFrame(
                     fromAXFrame: CGRect(origin: axPosition, size: axSize)
-                )
+                ),
+                title: title
             )
         }
     }

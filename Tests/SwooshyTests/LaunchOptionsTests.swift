@@ -4,11 +4,10 @@ import Testing
 
 @MainActor
 struct LaunchOptionsTests {
+    private let defaultsPool = ScopedUserDefaultsPool()
+
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "Swooshy.LaunchOptionsTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        defaultsPool.make(prefix: "Swooshy.LaunchOptionsTests")
     }
 
     @Test
@@ -32,7 +31,7 @@ struct LaunchOptionsTests {
     @Test
     func clearCacheRemovesObservedConstraintsButPreservesSettings() {
         let defaults = makeDefaults()
-        let settingsStore = SettingsStore(userDefaults: defaults)
+        let settingsStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         settingsStore.debugLoggingEnabled = true
 
         recordObservedConstraint(
@@ -43,7 +42,7 @@ struct LaunchOptionsTests {
 
         applyLaunchOption(LaunchOptions.clearCacheArgument, to: defaults)
 
-        let reloadedSettings = SettingsStore(userDefaults: defaults)
+        let reloadedSettings = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let reloadedConstraints = makeConstraintStore(userDefaults: defaults)
 
         #expect(reloadedSettings.debugLoggingEnabled)
@@ -53,7 +52,7 @@ struct LaunchOptionsTests {
     @Test
     func resetUserConfigurationClearsSettingsAndObservedConstraints() {
         let defaults = makeDefaults()
-        let settingsStore = SettingsStore(userDefaults: defaults)
+        let settingsStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         settingsStore.debugLoggingEnabled = true
         settingsStore.smartPinchExitFullScreenEnabled = false
 
@@ -61,7 +60,7 @@ struct LaunchOptionsTests {
 
         applyLaunchOption(LaunchOptions.resetUserConfigurationArgument, to: defaults)
 
-        let reloadedSettings = SettingsStore(userDefaults: defaults)
+        let reloadedSettings = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let reloadedConstraints = makeConstraintStore(userDefaults: defaults)
 
         #expect(!reloadedSettings.debugLoggingEnabled)
@@ -72,14 +71,14 @@ struct LaunchOptionsTests {
     @Test
     func resetUserConfigurationPreservesExperimentalBrowserTabCloseOptIn() {
         let defaults = makeDefaults()
-        let settingsStore = SettingsStore(userDefaults: defaults)
+        let settingsStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         settingsStore.experimentalBrowserTabCloseEnabled = true
         settingsStore.experimentalDisplayMoveActionsEnabled = true
         settingsStore.smartBrowserTabCloseEnabled = true
 
         applyLaunchOption(LaunchOptions.resetUserConfigurationArgument, to: defaults)
 
-        let reloadedSettings = SettingsStore(userDefaults: defaults)
+        let reloadedSettings = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedSettings.experimentalBrowserTabCloseEnabled)
         #expect(reloadedSettings.experimentalDisplayMoveActionsEnabled)
         #expect(!reloadedSettings.smartBrowserTabCloseEnabled)

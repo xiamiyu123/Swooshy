@@ -6,6 +6,7 @@ import SwiftUI
 final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
     private let settingsStore: SettingsStore
     private let permissionManager: AccessibilityPermissionManaging
+    private let launchAtLoginController: LaunchAtLoginController
     private let onOpenSettings: () -> Void
     private let windowPresenter: UserFacingWindowPresenter
     private let hostingController: NSHostingController<WelcomeGuideView>
@@ -15,11 +16,13 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
     init(
         settingsStore: SettingsStore,
         permissionManager: AccessibilityPermissionManaging,
+        launchAtLoginController: LaunchAtLoginController = LaunchAtLoginController(),
         onOpenSettings: @escaping () -> Void,
         windowPresenter: UserFacingWindowPresenter = .shared
     ) {
         self.settingsStore = settingsStore
         self.permissionManager = permissionManager
+        self.launchAtLoginController = launchAtLoginController
         self.onOpenSettings = onOpenSettings
         self.windowPresenter = windowPresenter
 
@@ -31,7 +34,10 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         )
         self.viewModel = viewModel
         self.hostingController = NSHostingController(
-            rootView: WelcomeGuideView(viewModel: viewModel)
+            rootView: WelcomeGuideView(
+                viewModel: viewModel,
+                launchAtLoginController: launchAtLoginController
+            )
         )
         let window = NSWindow(contentViewController: hostingController)
 
@@ -44,7 +50,10 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         self.window?.delegate = self
 
-        reloadLocalizedContent(preservingPageIndex: 0)
+        viewModel.updateDismissHandler { [weak self] in
+            self?.window?.close()
+        }
+        launchAtLoginController.refresh(localize: settingsStore.localized)
         settingsObserver = NotificationCenter.default.addObserver(
             forName: .settingsDidChange,
             object: settingsStore,
@@ -61,6 +70,16 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            shutdown()
+        }
+    }
+
     func shutdown() {
         viewModel.endPresentation()
         if let settingsObserver {
@@ -68,6 +87,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
             self.settingsObserver = nil
         }
 
+        windowPresenter.windowDidClose(window)
         window?.delegate = nil
     }
 
@@ -77,7 +97,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func show() {
-        reloadLocalizedContent(preservingPageIndex: 0)
+        reloadLocalizedContent(preservingPageIndex: 0, resumeIfVisible: false)
         viewModel.presentWelcome()
         windowPresenter.present(window: window) {
             showWindow(nil)
@@ -85,14 +105,14 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func showGuide() {
-        reloadLocalizedContent(preservingPageIndex: 1)
+        reloadLocalizedContent(preservingPageIndex: 1, resumeIfVisible: false)
         viewModel.presentGuide()
         windowPresenter.present(window: window) {
             showWindow(nil)
         }
     }
 
-    private func reloadLocalizedContent(preservingPageIndex: Int? = nil) {
+    private func reloadLocalizedContent(preservingPageIndex: Int? = nil, resumeIfVisible: Bool = true) {
         viewModel.endPresentation()
         let viewModel = WelcomeGuideViewModel(
             settingsStore: settingsStore,
@@ -107,9 +127,13 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate {
         }
 
         self.viewModel = viewModel
-        hostingController.rootView = WelcomeGuideView(viewModel: viewModel)
+        launchAtLoginController.refresh(localize: settingsStore.localized)
+        hostingController.rootView = WelcomeGuideView(
+            viewModel: viewModel,
+            launchAtLoginController: launchAtLoginController
+        )
         window?.title = viewModel.windowTitle
-        if window?.isVisible == true {
+        if resumeIfVisible, window?.isVisible == true {
             viewModel.resumePresentation()
         }
     }
@@ -143,6 +167,7 @@ struct WelcomeGuideContent {
     let welcomeMessage: String
     let permissionStep: String
     let settingsStep: String
+    let guideStep: String
     let permissionGrantedText: String
     let permissionMissingText: String
     let permissionTroubleshootingText: String
@@ -164,6 +189,7 @@ struct WelcomeGuideContent {
             welcomeMessage: settingsStore.localized("welcome.message"),
             permissionStep: settingsStore.localized("welcome.step.permission"),
             settingsStep: settingsStore.localized("welcome.step.settings"),
+            guideStep: settingsStore.localized("welcome.step.guide"),
             permissionGrantedText: settingsStore.localized("welcome.permission.granted"),
             permissionMissingText: settingsStore.localized("welcome.permission.missing"),
             permissionTroubleshootingText: settingsStore.localized("welcome.permission.troubleshooting"),
@@ -300,7 +326,7 @@ final class WelcomeGuideViewModel: ObservableObject {
     private let settingsStore: SettingsStore
     private let permissionManager: AccessibilityPermissionManaging
     private let onOpenSettings: () -> Void
-    private let onDismiss: () -> Void
+    private var onDismiss: () -> Void
     private var isPresented = false
     private var permissionRefreshTask: Task<Void, Never>?
 
@@ -374,6 +400,7 @@ final class WelcomeGuideViewModel: ObservableObject {
     var welcomeMessage: String { content.welcomeMessage }
     var permissionStep: String { content.permissionStep }
     var settingsStep: String { content.settingsStep }
+    var guideStep: String { content.guideStep }
     var permissionGrantedText: String { content.permissionGrantedText }
     var permissionMissingText: String { content.permissionMissingText }
     var permissionTroubleshootingText: String { content.permissionTroubleshootingText }
@@ -451,6 +478,10 @@ final class WelcomeGuideViewModel: ObservableObject {
         onDismiss()
     }
 
+    func updateDismissHandler(_ handler: @escaping () -> Void) {
+        onDismiss = handler
+    }
+
     func openSettings() {
         endPresentation()
         onOpenSettings()
@@ -469,7 +500,7 @@ final class WelcomeGuideViewModel: ObservableObject {
     }
 
     private func syncPermissionPolling() {
-        guard isPresented, currentPage.kind == .welcome else {
+        guard isPresented, currentPage.kind == .welcome, !permissionGranted else {
             stopPermissionPolling()
             return
         }
@@ -478,7 +509,7 @@ final class WelcomeGuideViewModel: ObservableObject {
     }
 
     private func startPermissionPollingIfNeeded() {
-        guard permissionRefreshTask == nil else {
+        guard permissionRefreshTask == nil, !permissionGranted else {
             return
         }
 
@@ -498,6 +529,10 @@ final class WelcomeGuideViewModel: ObservableObject {
                     return
                 }
                 self.refreshPermissionState()
+                if self.permissionGranted {
+                    self.stopPermissionPolling()
+                    return
+                }
             }
         }
     }
@@ -530,7 +565,7 @@ final class WelcomeGuideViewModel: ObservableObject {
 
 private struct WelcomeGuideView: View {
     @ObservedObject var viewModel: WelcomeGuideViewModel
-    @State private var launchAtLoginController = LaunchAtLoginController()
+    let launchAtLoginController: LaunchAtLoginController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -559,6 +594,9 @@ private struct WelcomeGuideView: View {
         .onAppear {
             launchAtLoginController.refresh(localize: viewModel.localized)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            launchAtLoginController.refresh(localize: viewModel.localized)
+        }
     }
 
     private var header: some View {
@@ -580,61 +618,68 @@ private struct WelcomeGuideView: View {
     }
 
     private var welcomeContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(viewModel.welcomeMessage)
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(viewModel.welcomeMessage)
+                            .font(.body)
+                            .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 10) {
-                stepRow(index: 1, text: viewModel.permissionStep)
-                stepRow(index: 2, text: viewModel.settingsStep)
-                stepRow(index: 3, text: viewModel.nextActionTitle)
+                        VStack(alignment: .leading, spacing: 10) {
+                            stepRow(index: 1, text: viewModel.permissionStep)
+                            stepRow(index: 2, text: viewModel.settingsStep)
+                            stepRow(index: 3, text: viewModel.guideStep)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    tutorialPreview
+                }
+
+                if viewModel.currentPage.showsPermissionStatus {
+                    permissionStatus
+                }
+                permissionTroubleshootingNotice
+                launchAtLoginSection
             }
-
-            if viewModel.currentPage.showsPermissionStatus {
-                permissionStatus
-            }
-            permissionTroubleshootingNotice
-            launchAtLoginSection
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .overlay(alignment: .bottomTrailing) {
-            tutorialPreview
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.bottom, 4)
         }
     }
 
     private var preferenceContent: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Text(viewModel.currentPage.message)
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text(viewModel.currentPage.message)
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            // Deprecated: keep this onboarding choice in sync with the legacy
-            // preview-mode setting until the runtime path is fully deleted.
-            HStack(spacing: 20) {
-                InteractionStyleCard(
-                    title: viewModel.localized("guide.page.interaction.immediate.title"),
-                    description: viewModel.localized("guide.page.interaction.immediate.description"),
-                    systemImage: "bolt.fill",
-                    isSelected: !viewModel.executeGestureOnRelease,
-                    action: { viewModel.executeGestureOnRelease = false }
-                )
+                // Deprecated: keep this onboarding choice in sync with the legacy
+                // preview-mode setting until the runtime path is fully deleted.
+                HStack(spacing: 20) {
+                    InteractionStyleCard(
+                        title: viewModel.localized("guide.page.interaction.immediate.title"),
+                        description: viewModel.localized("guide.page.interaction.immediate.description"),
+                        systemImage: "bolt.fill",
+                        isSelected: !viewModel.executeGestureOnRelease,
+                        action: { viewModel.executeGestureOnRelease = false }
+                    )
 
-                InteractionStyleCard(
-                    title: viewModel.localized("guide.page.interaction.on_release.title"),
-                    description: viewModel.localized("guide.page.interaction.on_release.description"),
-                    systemImage: "hand.raised.fill",
-                    isSelected: viewModel.executeGestureOnRelease,
-                    action: { viewModel.executeGestureOnRelease = true }
-                )
+                    InteractionStyleCard(
+                        title: viewModel.localized("guide.page.interaction.on_release.title"),
+                        description: viewModel.localized("guide.page.interaction.on_release.description"),
+                        systemImage: "hand.raised.fill",
+                        isSelected: viewModel.executeGestureOnRelease,
+                        action: { viewModel.executeGestureOnRelease = true }
+                    )
+                }
+                .frame(maxWidth: .infinity)
+
+                hudStyleSection
             }
-            .frame(maxWidth: .infinity)
-
-            hudStyleSection
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.bottom, 4)
         }
     }
 
@@ -775,7 +820,7 @@ private struct WelcomeGuideView: View {
             Text(viewModel.guideTitle)
                 .font(.headline)
 
-            Text(viewModel.currentPage.kind == .welcome ? viewModel.pages[1].message : "")
+            Text(viewModel.currentPage.kind == .welcome && viewModel.pages.indices.contains(1) ? viewModel.pages[1].message : "")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -790,8 +835,6 @@ private struct WelcomeGuideView: View {
         .padding(16)
         .frame(width: 228, alignment: .leading)
         .glassCardBackground(cornerRadius: 16)
-        .padding(.trailing, 12)
-        .padding(.bottom, 12)
     }
 
     private var permissionStatus: some View {
@@ -858,6 +901,7 @@ private struct WelcomeGuideView: View {
             Button(viewModel.closeActionTitle) {
                 viewModel.dismiss()
             }
+            .keyboardShortcut(.cancelAction)
 
             Spacer()
 
@@ -879,12 +923,14 @@ private struct WelcomeGuideView: View {
                     viewModel.openSettings()
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
                 .disabled(!viewModel.canOpenSettings)
             } else {
                 Button(viewModel.nextActionTitle) {
                     viewModel.goToNextPage()
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -971,6 +1017,7 @@ private struct CornerSnapGesturePreviewCard: View {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .stroke(Color.primary.opacity(0.08), lineWidth: 1)
             )
+            .accessibilityHidden(true)
 
             HStack(spacing: 10) {
                 previewLegendItem(index: 1, text: localized("guide.page.corner_snap.preview.hover"))
@@ -1134,6 +1181,7 @@ private struct CornerSnapGesturePreviewCard: View {
                     .stroke(Color.black.opacity(0.25), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.28), radius: 5)
+            .accessibilityHidden(true)
     }
 
     private func previewLegendItem(index: Int, text: String) -> some View {
@@ -1142,12 +1190,12 @@ private struct CornerSnapGesturePreviewCard: View {
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.white)
                 .frame(width: 16, height: 16)
-                .background(Circle().fill(Color.primary.opacity(0.72)))
+                .background(Circle().fill(Color.accentColor))
 
             Text(text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -1188,10 +1236,11 @@ private final class GuideImageCache {
     static let shared = GuideImageCache()
     private static let supportedExtensions = ["jpg", "jpeg", "png"]
 
-    private var cache: [String: NSImage] = [:]
+    private let cache = NSCache<NSString, NSImage>()
 
     func image(named name: String) -> NSImage? {
-        if let cached = cache[name] {
+        let key = name as NSString
+        if let cached = cache.object(forKey: key) {
             return cached
         }
 
@@ -1204,7 +1253,7 @@ private final class GuideImageCache {
                 continue
             }
 
-            cache[name] = image
+            cache.setObject(image, forKey: key)
             return image
         }
         return nil
@@ -1254,5 +1303,6 @@ private struct InteractionStyleCard: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

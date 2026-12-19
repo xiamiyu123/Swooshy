@@ -174,6 +174,32 @@ struct WindowLayoutEngine {
         return nearestScreen(to: midpoint, in: screenFrames)
     }
 
+    struct ScreenBounds: Equatable {
+        let frame: CGRect
+        let visibleFrame: CGRect
+    }
+
+    func resolvedVisibleFrame(
+        preferredPoint: CGPoint?,
+        currentWindowFrame: CGRect,
+        screens: [ScreenBounds]
+    ) -> CGRect? {
+        if let preferredPoint,
+           let preferredScreen = screens.first(where: { containsPointInclusive($0.frame, preferredPoint) }) {
+            return preferredScreen.visibleFrame
+        }
+
+        return screenContainingMost(
+            of: currentWindowFrame,
+            in: screens.map(\.visibleFrame)
+        )
+    }
+
+    private func containsPointInclusive(_ rect: CGRect, _ point: CGPoint) -> Bool {
+        point.x >= rect.minX && point.x <= rect.maxX &&
+            point.y >= rect.minY && point.y <= rect.maxY
+    }
+
     func resolvedVisibleFrame(
         preferredPoint: CGPoint?,
         currentWindowFrame: CGRect,
@@ -189,6 +215,28 @@ struct WindowLayoutEngine {
         return screenContainingMost(
             of: currentWindowFrame,
             in: screenFrames
+        )
+    }
+
+    func displayMoveTargetFrame(
+        direction: DisplayMoveDirection,
+        currentWindowFrame: CGRect,
+        preferredPoint: CGPoint?,
+        screens: [ScreenBounds]
+    ) -> CGRect? {
+        guard let currentVisibleFrame = resolvedVisibleFrame(
+            preferredPoint: preferredPoint,
+            currentWindowFrame: currentWindowFrame,
+            screens: screens
+        ) else {
+            return nil
+        }
+
+        return displayMoveTargetFrame(
+            direction: direction,
+            currentWindowFrame: currentWindowFrame,
+            currentVisibleFrame: currentVisibleFrame,
+            screenFrames: screens.map(\.visibleFrame)
         )
     }
 
@@ -262,11 +310,28 @@ struct WindowLayoutEngine {
 
     private func displayTraversalOrder(_ screenFrames: [CGRect]) -> [CGRect] {
         screenFrames.sorted { lhs, rhs in
-            if abs(lhs.minX - rhs.minX) > 1 {
-                return lhs.minX < rhs.minX
+            let lhsX = lhs.minX.rounded()
+            let rhsX = rhs.minX.rounded()
+            if lhsX != rhsX {
+                return lhsX < rhsX
             }
 
-            return lhs.minY > rhs.minY
+            let lhsY = lhs.minY.rounded()
+            let rhsY = rhs.minY.rounded()
+            if lhsY != rhsY {
+                return lhsY > rhsY
+            }
+
+            if lhs.minX != rhs.minX {
+                return lhs.minX < rhs.minX
+            }
+            if lhs.minY != rhs.minY {
+                return lhs.minY > rhs.minY
+            }
+            if lhs.width != rhs.width {
+                return lhs.width < rhs.width
+            }
+            return lhs.height < rhs.height
         }
     }
 

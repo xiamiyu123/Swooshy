@@ -116,6 +116,9 @@ final class WindowManager: WindowManaging {
         try Task.checkCancellation()
         DebugLog.info(DebugLog.windows, "Performing window action \(String(describing: action))")
         if action == .quitApplication {
+            if let app = NSWorkspace.shared.frontmostApplication {
+                cycleSessions.invalidate(for: app.processIdentifier)
+            }
             try quitFrontmostApplication()
             return
         }
@@ -141,12 +144,14 @@ final class WindowManager: WindowManaging {
         case .minimize:
             let window = try targetedFrontmostWindow()
             try setMinimized(true, for: window)
+            cycleSessions.invalidate(for: app.processIdentifier)
             return
         case .closeWindow:
             let window = try targetedFrontmostWindow()
             guard try closeWindow(window, owningApp: app) else {
                 throw WindowManagerError.unableToPerformAction
             }
+            cycleSessions.invalidate(for: app.processIdentifier)
             return
         case .closeTab:
             guard BrowserTabProbe.simulateMiddleClickAtMouseLocation() else {
@@ -181,6 +186,7 @@ final class WindowManager: WindowManaging {
                 preferredAppKitPoint: preferredAppKitPoint,
                 bringToFront: false
             )
+            cycleSessions.invalidate(for: app.processIdentifier)
             return
         case .leftHalf,
              .rightHalf,
@@ -190,7 +196,21 @@ final class WindowManager: WindowManaging {
              .bottomRightQuarter,
              .maximize,
              .center:
-            let window = try focusedWindowElement(in: appElement)
+            let window = try targetedWindow(
+                in: app,
+                appElement: appElement,
+                preferredAppKitPoint: preferredAppKitPoint,
+                fallback: {
+                    if let focused = try? focusedWindowElement(in: appElement) {
+                        return focused
+                    }
+                    return try preferredWindowActionTarget(
+                        in: app,
+                        appElement: appElement,
+                        preferredAppKitPoint: nil
+                    )
+                }
+            )
             try await performSmoothDockingAction(
                 action,
                 application: app,
@@ -204,11 +224,13 @@ final class WindowManager: WindowManaging {
         case .toggleFullScreen:
             let window = try targetedFrontmostWindow()
             try setFullScreen(!isFullScreen(window), for: window)
+            cycleSessions.invalidate(for: app.processIdentifier)
             return
         case .exitFullScreen:
             let window = try targetedFrontmostWindow()
             if isFullScreen(window) {
                 try setFullScreen(false, for: window)
+                cycleSessions.invalidate(for: app.processIdentifier)
             }
             return
         }
@@ -339,16 +361,23 @@ final class WindowManager: WindowManaging {
 
         let app = try frontmostApplication()
         let appElement = AXAttributeReader.applicationElement(for: app.processIdentifier)
+        let targetWindow = try targetedWindow(
+            in: app,
+            appElement: appElement,
+            preferredAppKitPoint: preferredAppKitPoint,
+            fallback: { try focusedWindowElement(in: appElement) }
+        )
         let resolvedLayout = try resolvedWindowActionLayout(
             for: action,
             application: app,
-            appElement: appElement,
+            window: targetWindow,
             layoutEngine: layoutEngine,
-            preferredAppKitPoint: preferredAppKitPoint
+            preferredAppKitPoint: preferredAppKitPoint,
+            usesObservedConstraints: false
         )
         let observedObservation = observedConstraintObservation(
             for: app,
-            window: resolvedLayout.focusedWindow,
+            window: targetWindow,
             action: action
         )
         return layoutEngine.preview(
@@ -378,7 +407,8 @@ final class WindowManager: WindowManaging {
             application: resolvedApplication.application,
             window: targetWindow,
             layoutEngine: layoutEngine,
-            preferredAppKitPoint: preferredAppKitPoint
+            preferredAppKitPoint: preferredAppKitPoint,
+            usesObservedConstraints: false
         )
         let observedObservation = observedConstraintObservation(
             for: resolvedApplication.application,
@@ -416,6 +446,16 @@ final class WindowManager: WindowManaging {
         matching target: InteractionTarget,
         preferredAppKitPoint: CGPoint?
     ) throws -> AXUIElement? {
+        if case .window(let windowIdentity, _, _) = target,
+           let targetWindow = registry.windowElement(for: windowIdentity)
+        {
+            if isFullScreen(targetWindow) {
+                return targetWindow
+            }
+            if isNormalNonFullScreenWindow(targetWindow) {
+                return nil
+            }
+        }
         let resolvedApplication = try resolvedApplicationContext(for: target)
         return preferredFullScreenWindow(
             in: resolvedApplication.application,
@@ -476,11 +516,14 @@ final class WindowManager: WindowManaging {
             appKitFrame: currentFrame
         )
 
-        let screenFrames = screens.map(\.visibleFrame)
+        let screenBounds = screens.compactMap { screen -> WindowLayoutEngine.ScreenBounds? in
+            guard !screen.visibleFrame.isEmpty else { return nil }
+            return WindowLayoutEngine.ScreenBounds(frame: screen.frame, visibleFrame: screen.visibleFrame)
+        }
         guard let currentScreenFrame = layoutEngine.resolvedVisibleFrame(
             preferredPoint: preferredAppKitPoint,
             currentWindowFrame: currentFrame,
-            screenFrames: screenFrames
+            screens: screenBounds
         ) else {
             throw WindowManagerError.unableToResolveScreen
         }
@@ -623,20 +666,37 @@ final class WindowManager: WindowManaging {
         }
     }
 
+    static let axTimeoutAbortThreshold: TimeInterval = 0.25
+
+    static func shouldAbortLookupAfterAXTimeout(
+        elapsed: TimeInterval,
+        threshold: TimeInterval = axTimeoutAbortThreshold
+    ) -> Bool {
+        elapsed >= threshold
+    }
+
     func preferredWindowActionTarget(
         in app: NSRunningApplication,
         appElement: AXUIElement,
-        preferredAppKitPoint: CGPoint?
+        preferredAppKitPoint: CGPoint?,
+        abortOnAXTimeout: Bool = false
     ) throws -> AXUIElement {
-        if
-            let preferredAppKitPoint,
-            let window = try windowContainingPoint(
+        if let preferredAppKitPoint {
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            if let window = try windowContainingPoint(
                 preferredAppKitPoint,
                 in: app,
-                appElement: appElement
-            )
-        {
-            return window
+                appElement: appElement,
+                abortOnAXTimeout: abortOnAXTimeout
+            ) {
+                return window
+            }
+            if abortOnAXTimeout {
+                let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+                if Self.shouldAbortLookupAfterAXTimeout(elapsed: elapsed) {
+                    throw WindowManagerError.noFocusedWindow
+                }
+            }
         }
 
         let visibleWindows = try orderedVisibleWindowElements(in: app, appElement: appElement)
@@ -668,47 +728,141 @@ final class WindowManager: WindowManaging {
         return try fallback()
     }
 
+    private func isNormalNonFullScreenWindow(_ window: AXUIElement) -> Bool {
+        if AXAttributeReader.string(kAXSubroleAttribute as CFString, from: window) == (kAXStandardWindowSubrole as String) {
+            return true
+        }
+        if let frame = readFrameBestEffort(of: window, context: "checking full-screen window classification"),
+           frame.height >= 120
+        {
+            return true
+        }
+        return false
+    }
+
+    private func fullScreenWindowMatchesPoint(
+        _ window: AXUIElement,
+        preferredAppKitPoint: CGPoint?
+    ) -> Bool {
+        guard let preferredAppKitPoint else { return true }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return false }
+        let geometry = ScreenGeometry(screenFrames: screens.map(\.frame))
+        guard let axFrame = readFrameBestEffort(of: window, context: "checking full-screen fallback display") else {
+            return false
+        }
+        let appKitFrame = geometry.appKitFrame(fromAXFrame: axFrame)
+        if appKitFrame.contains(preferredAppKitPoint) {
+            return true
+        }
+        let pointScreen = screens.first { $0.frame.contains(preferredAppKitPoint) }
+        guard let pointScreen else { return false }
+        let center = CGPoint(x: appKitFrame.midX, y: appKitFrame.midY)
+        return pointScreen.frame.contains(center) || appKitFrame.intersects(pointScreen.frame)
+    }
+
     private func preferredFullScreenWindow(
         in app: NSRunningApplication,
         appElement: AXUIElement,
         preferredAppKitPoint: CGPoint?
     ) -> AXUIElement? {
-        if
-            let preferredAppKitPoint,
+        if let preferredAppKitPoint {
+            let startedAt = CFAbsoluteTimeGetCurrent()
             let pointedWindow = try? preferredWindowActionTarget(
                 in: app,
                 appElement: appElement,
-                preferredAppKitPoint: preferredAppKitPoint
-            ),
-            isFullScreen(pointedWindow)
-        {
-            return pointedWindow
+                preferredAppKitPoint: preferredAppKitPoint,
+                abortOnAXTimeout: true
+            )
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            if let pointedWindow {
+                let fullScreenCheckStartedAt = CFAbsoluteTimeGetCurrent()
+                let isWindowFullScreen = isFullScreen(pointedWindow)
+                let fullScreenCheckElapsed = CFAbsoluteTimeGetCurrent() - fullScreenCheckStartedAt
+                if isWindowFullScreen {
+                    return pointedWindow
+                }
+                if Self.shouldAbortLookupAfterAXTimeout(elapsed: fullScreenCheckElapsed) {
+                    DebugLog.debug(
+                        DebugLog.windows,
+                        "Aborting full-screen window lookup for \(app.localizedName ?? "unknown") after AXFullScreen IPC timeout (\(Int(fullScreenCheckElapsed * 1000)) ms)"
+                    )
+                    return nil
+                }
+                if isNormalNonFullScreenWindow(pointedWindow) {
+                    return nil
+                }
+            }
+            if pointedWindow == nil, Self.shouldAbortLookupAfterAXTimeout(elapsed: elapsed) {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Aborting full-screen window lookup for \(app.localizedName ?? "unknown") after AX IPC timeout (\(Int(elapsed * 1000)) ms)"
+                )
+                return nil
+            }
         }
 
-        if
-            let focusedWindow = try? focusedWindowElement(in: appElement),
-            isFullScreen(focusedWindow)
-        {
-            return focusedWindow
+        do {
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            let focusedWindow = try? focusedWindowElement(in: appElement)
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            if let focusedWindow,
+               isFullScreen(focusedWindow),
+               fullScreenWindowMatchesPoint(focusedWindow, preferredAppKitPoint: preferredAppKitPoint)
+            {
+                return focusedWindow
+            }
+            if focusedWindow == nil, Self.shouldAbortLookupAfterAXTimeout(elapsed: elapsed) {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Aborting full-screen window lookup for \(app.localizedName ?? "unknown") after AX IPC timeout (\(Int(elapsed * 1000)) ms)"
+                )
+                return nil
+            }
         }
 
-        if
-            let mainWindow = try? mainWindowElement(in: appElement),
-            isFullScreen(mainWindow)
-        {
-            return mainWindow
+        do {
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            let mainWindow = try? mainWindowElement(in: appElement)
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            if let mainWindow,
+               isFullScreen(mainWindow),
+               fullScreenWindowMatchesPoint(mainWindow, preferredAppKitPoint: preferredAppKitPoint)
+            {
+                return mainWindow
+            }
+            if mainWindow == nil, Self.shouldAbortLookupAfterAXTimeout(elapsed: elapsed) {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Aborting full-screen window lookup for \(app.localizedName ?? "unknown") after AX IPC timeout (\(Int(elapsed * 1000)) ms)"
+                )
+                return nil
+            }
         }
 
-        if
-            let visibleWindows = try? orderedVisibleWindowElements(in: app, appElement: appElement),
-            let fullScreenVisibleWindow = visibleWindows.first(where: isFullScreen)
-        {
-            return fullScreenVisibleWindow
+        do {
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            let visibleWindows = try? orderedVisibleWindowElements(in: app, appElement: appElement)
+            let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+            if let fullScreenVisibleWindow = visibleWindows?.first(where: {
+                isFullScreen($0) && fullScreenWindowMatchesPoint($0, preferredAppKitPoint: preferredAppKitPoint)
+            }) {
+                return fullScreenVisibleWindow
+            }
+            if visibleWindows == nil, Self.shouldAbortLookupAfterAXTimeout(elapsed: elapsed) {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Aborting full-screen window lookup for \(app.localizedName ?? "unknown") after AX IPC timeout (\(Int(elapsed * 1000)) ms)"
+                )
+                return nil
+            }
         }
 
         if
             let allWindows = try? windowElements(in: appElement),
-            let fullScreenWindow = allWindows.first(where: isFullScreen)
+            let fullScreenWindow = allWindows.first(where: {
+                isFullScreen($0) && fullScreenWindowMatchesPoint($0, preferredAppKitPoint: preferredAppKitPoint)
+            })
         {
             return fullScreenWindow
         }
@@ -719,14 +873,26 @@ final class WindowManager: WindowManaging {
     private func windowContainingPoint(
         _ appKitPoint: CGPoint,
         in app: NSRunningApplication,
-        appElement: AXUIElement
+        appElement: AXUIElement,
+        abortOnAXTimeout: Bool = false
     ) throws -> AXUIElement? {
+        let hitTestStartedAt = CFAbsoluteTimeGetCurrent()
         if let hitWindow = hitTestWindow(at: appKitPoint, processIdentifier: app.processIdentifier) {
             DebugLog.debug(
                 DebugLog.windows,
                 "Resolved preferred window from hit-test at \(NSStringFromPoint(appKitPoint)): \(windowSummary([hitWindow]))"
             )
             return hitWindow
+        }
+        if abortOnAXTimeout {
+            let hitTestElapsed = CFAbsoluteTimeGetCurrent() - hitTestStartedAt
+            if Self.shouldAbortLookupAfterAXTimeout(elapsed: hitTestElapsed) {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Aborting window containment fallback for \(app.localizedName ?? "unknown") after AX hit-test timeout (\(Int(hitTestElapsed * 1000)) ms)"
+                )
+                return nil
+            }
         }
 
         let visibleWindows = try orderedVisibleWindowElements(in: app, appElement: appElement)
@@ -810,6 +976,10 @@ final class WindowManager: WindowManaging {
             throw WindowManagerError.noOtherDisplay
         }
 
+        guard !isFullScreen(window) else {
+            DebugLog.debug(DebugLog.windows, "Skipping display move for native full-screen window")
+            throw WindowManagerError.unableToPerformAction
+        }
         if isMinimized(window) {
             try setMinimized(false, for: window)
         }
@@ -823,13 +993,16 @@ final class WindowManager: WindowManaging {
         let screenGeometry = ScreenGeometry(screenFrames: screens.map(\.frame))
         let currentAXFrame = try frame(of: window)
         let currentFrame = screenGeometry.appKitFrame(fromAXFrame: currentAXFrame)
-        let visibleFrames = screens.map(\.visibleFrame)
+        let screenBounds = screens.compactMap { screen -> WindowLayoutEngine.ScreenBounds? in
+            guard !screen.visibleFrame.isEmpty else { return nil }
+            return WindowLayoutEngine.ScreenBounds(frame: screen.frame, visibleFrame: screen.visibleFrame)
+        }
 
         guard let targetFrame = layoutEngine.displayMoveTargetFrame(
             direction: direction,
             currentWindowFrame: currentFrame,
             preferredPoint: preferredAppKitPoint,
-            screenFrames: visibleFrames
+            screens: screenBounds
         ) else {
             throw WindowManagerError.unableToResolveScreen
         }
@@ -850,6 +1023,7 @@ final class WindowManager: WindowManaging {
             DebugLog.windows,
             "Moved window to \(direction.logDescription) display from \(NSStringFromRect(currentFrame)) to \(NSStringFromRect(screenGeometry.appKitFrame(fromAXFrame: appliedAXFrame))) in \(application.bundleIdentifier ?? application.localizedName ?? "unknown")"
         )
+        windowOrderingSnapshotCache.reset()
     }
 
     private func makeSmoothDockingSession(
@@ -859,6 +1033,10 @@ final class WindowManager: WindowManaging {
         bringToFront: Bool
     ) throws -> SmoothDockingSession {
         guard !isShuttingDown else { throw CancellationError() }
+        guard !isFullScreen(window) else {
+            DebugLog.debug(DebugLog.windows, "Skipping smooth docking for native full-screen window")
+            throw WindowManagerError.unableToPerformAction
+        }
         if isMinimized(window) {
             DebugLog.debug(
                 DebugLog.windows,
@@ -928,7 +1106,14 @@ final class WindowManager: WindowManaging {
             canResize: canResize,
             observedSizeConstraints: observedConstraints,
             loadCurrentFrame: {
-                let frame = binding.frame() ?? self.readFrameBestEffort(of: window, context: "starting docking transition")
+                let axFrame = self.readFrameBestEffort(of: window, context: "starting docking transition")
+                let cgFrame = binding.match.windowID != nil ? binding.frame() : nil
+                let frame: CGRect?
+                if let axFrame, let cgFrame, self.framesAreClose(axFrame, cgFrame) {
+                    frame = cgFrame
+                } else {
+                    frame = axFrame
+                }
                 if let frame { lastAnimationAXFrame = frame }
                 return frame.map(screenGeometry.appKitFrame(fromAXFrame:))
             },
@@ -938,7 +1123,7 @@ final class WindowManager: WindowManaging {
                 lastAnimationAXFrame = frame
             },
             animationDuration: { .milliseconds(self.settingsStore.dockingAnimationDurationMilliseconds) },
-            beginTransition: { try self.frameAnimationControl.begin(for: application.processIdentifier) },
+            beginTransition: { self.frameAnimationControl.begin(for: application.processIdentifier) },
             endTransition: { self.frameAnimationControl.end(for: application.processIdentifier) },
             applyFrame: { [window] targetAppKitFrame in
                 let targetAXFrame = screenGeometry.axFrame(fromAppKitFrame: targetAppKitFrame.integral)
@@ -1015,17 +1200,22 @@ final class WindowManager: WindowManaging {
         )
     }
 
-    private func observedPreviewObservation(
+    static let maximumDimensionShortfallThreshold: CGFloat = 32
+
+    static func observedPreviewObservation(
         requestedFrame: CGRect,
         appliedFrame: CGRect,
-        tolerance: CGFloat = 1
+        tolerance: CGFloat = 1,
+        maximumShortfallThreshold: CGFloat = WindowManager.maximumDimensionShortfallThreshold
     ) -> WindowActionPreview.Observation {
-        WindowActionPreview.Observation(
+        let widthShortfall = requestedFrame.width - appliedFrame.width
+        let heightShortfall = requestedFrame.height - appliedFrame.height
+        return WindowActionPreview.Observation(
             sizeBounds: WindowActionPreview.SizeBounds(
                 minimumWidth: appliedFrame.width > requestedFrame.width + tolerance ? appliedFrame.width : nil,
-                maximumWidth: appliedFrame.width < requestedFrame.width - tolerance ? appliedFrame.width : nil,
+                maximumWidth: widthShortfall >= maximumShortfallThreshold ? appliedFrame.width : nil,
                 minimumHeight: appliedFrame.height > requestedFrame.height + tolerance ? appliedFrame.height : nil,
-                maximumHeight: appliedFrame.height < requestedFrame.height - tolerance ? appliedFrame.height : nil
+                maximumHeight: heightShortfall >= maximumShortfallThreshold ? appliedFrame.height : nil
             ),
             horizontalAnchor: observedAnchor(
                 requestedMin: requestedFrame.minX,
@@ -1094,7 +1284,7 @@ final class WindowManager: WindowManaging {
             return
         }
 
-        let previewObservation = observedPreviewObservation(
+        let previewObservation = Self.observedPreviewObservation(
             requestedFrame: requestedFrame,
             appliedFrame: appliedFrame
         )
@@ -1115,7 +1305,7 @@ final class WindowManager: WindowManaging {
         )
     }
 
-    private func observedAnchor(
+    private static func observedAnchor(
         requestedMin: CGFloat,
         requestedMax: CGFloat,
         appliedMin: CGFloat,
@@ -1272,6 +1462,7 @@ final class WindowManager: WindowManaging {
         try setMinimized(false, for: targetWindow)
         try bringWindowToFront(targetWindow, for: app)
         cycleSessions.invalidate(for: app.processIdentifier)
+        windowOrderingSnapshotCache.reset()
         DebugLog.info(DebugLog.windows, "Restored and raised one minimized window for \(application.logDescription)")
         return true
     }
@@ -1281,13 +1472,19 @@ final class WindowManager: WindowManaging {
 
         let resolvedWindow = try resolvedWindowContext(for: windowIdentity)
         guard isMinimized(resolvedWindow.window) else {
-            try bringWindowToFront(resolvedWindow.window, for: resolvedWindow.application)
+            try bringWindowToFront(
+                resolvedWindow.window,
+                for: resolvedWindow.application,
+                requireWindowRaise: true
+            )
+            windowOrderingSnapshotCache.reset()
             return true
         }
 
         try setMinimized(false, for: resolvedWindow.window)
         try bringWindowToFront(resolvedWindow.window, for: resolvedWindow.application)
         cycleSessions.invalidate(for: resolvedWindow.application.processIdentifier)
+        windowOrderingSnapshotCache.reset()
         return true
     }
 
@@ -1487,6 +1684,9 @@ final class WindowManager: WindowManaging {
             }
             return try closeRecentWindow(of: application)
         case .window(let windowIdentity, let appIdentity, _):
+            if registry.windowElement(for: windowIdentity) != nil {
+                return try closeWindow(windowIdentity)
+            }
             if let preferredAppKitPoint {
                 let app = try runningApplication(matching: appIdentity, preferredProcessIdentifier: target.processIdentifier)
                 let appElement = AXAttributeReader.applicationElement(for: app.processIdentifier)
@@ -1550,6 +1750,7 @@ final class WindowManager: WindowManaging {
         }
 
         cycleSessions.invalidate(for: app.processIdentifier)
+        windowOrderingSnapshotCache.reset()
         DebugLog.info(DebugLog.windows, "Terminated app for target \(target.logDescription)")
         return true
     }
@@ -1795,6 +1996,7 @@ final class WindowManager: WindowManaging {
                 throw WindowManagerError.unableToPerformAction
             }
             DebugLog.debug(DebugLog.windows, "Set AXMinimized=\(minimized) for window \(windowSummary([window]))")
+            windowOrderingSnapshotCache.reset()
             return
         }
 
@@ -1805,6 +2007,7 @@ final class WindowManager: WindowManaging {
                     from: window
                 )
                 try performAction(kAXPressAction as CFString, on: minimizeButton)
+                windowOrderingSnapshotCache.reset()
                 return
             } catch {
                 DebugLog.debug(
@@ -1826,17 +2029,20 @@ final class WindowManager: WindowManaging {
 
         if tryCloseViaCloseButton(window, context: "AXCloseButton") {
             DebugLog.debug(DebugLog.windows, "Closed window via AXCloseButton: \(windowSummary([window]))")
+            windowOrderingSnapshotCache.reset()
             return true
         }
 
         if tryPerformAction("AXClose" as CFString, on: window, context: "AXClose") {
             DebugLog.debug(DebugLog.windows, "Closed window via AXClose action: \(windowSummary([window]))")
+            windowOrderingSnapshotCache.reset()
             return true
         }
 
         // Some apps expose only Press on the close control but not AXClose on the window node.
         if tryCloseViaCloseButton(window, context: "AXCloseButtonRetry") {
             DebugLog.debug(DebugLog.windows, "Closed window via AXCloseButton retry: \(windowSummary([window]))")
+            windowOrderingSnapshotCache.reset()
             return true
         }
 
@@ -1884,6 +2090,7 @@ final class WindowManager: WindowManaging {
         guard setError == .success else {
             throw WindowManagerError.unableToPerformAction
         }
+        windowOrderingSnapshotCache.reset()
     }
 
     private func tryCloseViaCloseButton(_ window: AXUIElement, context: String) -> Bool {
@@ -1945,7 +2152,8 @@ final class WindowManager: WindowManaging {
             "Selected cycle target for \(app.localizedName ?? "unknown") from \(currentWindow.map { windowSummary([$0]) } ?? "<none>") to \(windowSummary([targetWindow])) within [\(windowSummary(windows))]"
         )
 
-        try bringWindowToFront(targetWindow, for: app)
+        try bringWindowToFront(targetWindow, for: app, requireWindowRaise: true)
+        windowOrderingSnapshotCache.reset()
     }
 
     private func preferredCycleReferenceWindow(in appElement: AXUIElement) -> AXUIElement? {
@@ -1979,6 +2187,7 @@ final class WindowManager: WindowManaging {
         }
 
         cycleSessions.invalidate(for: app.processIdentifier)
+        windowOrderingSnapshotCache.reset()
     }
 
     private func performAction(_ action: CFString, on element: AXUIElement) throws {
@@ -1989,38 +2198,67 @@ final class WindowManager: WindowManaging {
         }
     }
 
-    private func bringWindowToFront(_ window: AXUIElement, for app: NSRunningApplication) throws {
+    private func bringWindowToFront(
+        _ window: AXUIElement,
+        for app: NSRunningApplication,
+        requireWindowRaise: Bool = false
+    ) throws {
         DebugLog.debug(DebugLog.windows, "Bringing window to front for app \(app.localizedName ?? "unknown"): \(windowSummary([window]))")
         requestForegroundActivation(for: app)
 
         // Restored windows can take a moment to become orderable, so raise twice
         // around the focus attributes to make the behavior more reliable.
-        performBestEffort(
+        let initialRaise = performBestEffort(
             context: "initial AXRaise during bring-to-front",
             fallbackMessage: "AXRaise"
         ) {
             try performAction(kAXRaiseAction as CFString, on: window)
         }
-        try setBooleanAttribute(kAXMainAttribute as CFString, value: true, on: window)
-        try setBooleanAttribute(kAXFocusedAttribute as CFString, value: true, on: window)
-        try performAction(kAXRaiseAction as CFString, on: window)
+        let setMain = performBestEffort(
+            context: "setting AXMain during bring-to-front",
+            fallbackMessage: "AXMain=true"
+        ) {
+            try setBooleanAttribute(kAXMainAttribute as CFString, value: true, on: window)
+        }
+        let setFocused = performBestEffort(
+            context: "setting AXFocused during bring-to-front",
+            fallbackMessage: "AXFocused=true"
+        ) {
+            try setBooleanAttribute(kAXFocusedAttribute as CFString, value: true, on: window)
+        }
+        let finalRaise = performBestEffort(
+            context: "final AXRaise during bring-to-front",
+            fallbackMessage: "AXRaise"
+        ) {
+            try performAction(kAXRaiseAction as CFString, on: window)
+        }
+        let anyStepSucceeded = initialRaise || setMain || setFocused || finalRaise
         requestForegroundActivation(for: app)
+        if !anyStepSucceeded {
+            DebugLog.error(DebugLog.accessibility, "All bring-to-front AX steps failed for window \(windowSummary([window]))")
+            if requireWindowRaise {
+                throw WindowManagerError.unableToPerformAction
+            }
+        }
         DebugLog.debug(DebugLog.windows, "Finished bring-to-front sequence for window \(windowSummary([window]))")
     }
 
+    @discardableResult
     private func performBestEffort(
         context: String,
         fallbackMessage: String,
         operation: () throws -> Void
-    ) {
+    ) -> Bool {
         do {
             try operation()
+            return true
         } catch {
             let message = error.localizedDescription.isEmpty ? fallbackMessage : error.localizedDescription
             DebugLog.debug(
                 DebugLog.accessibility,
                 "Best-effort AX step failed while \(context): \(message)"
             )
+            return false
         }
     }
 
@@ -2083,21 +2321,32 @@ final class WindowManager: WindowManaging {
         diagnosticTarget: WindowFrameDiagnostics.Target?,
         canResize: Bool
     ) async throws -> CGRect {
-        var size = frame.size
-        var origin = frame.origin
-        guard let sizeValue = AXValueCreate(.cgSize, &size),
-              let positionValue = AXValueCreate(.cgPoint, &origin)
-        else { throw WindowManagerError.unableToSetFrame }
-
-        let readPresentedFrame: (() -> CGRect?)? = binding.match.windowID == nil ? nil : { binding.frame() }
+        let preWriteAXFrame = readFrameBestEffort(of: window, context: "before smooth frame write")
+        let preWriteCGFrame = binding.match.windowID != nil ? binding.frame() : nil
+        let readPresentedFrame: (() -> CGRect?)?
+        if let preWriteAXFrame,
+           let preWriteCGFrame,
+           framesAreClose(preWriteAXFrame, preWriteCGFrame) {
+            readPresentedFrame = { binding.frame() }
+        } else {
+            readPresentedFrame = nil
+        }
         do {
             let applied = try await WindowFrameSettler().apply(
                 frame,
-                writePosition: { _ in
-                    try self.writeFrameAttribute(kAXPositionAttribute as CFString, value: positionValue, window: window)
+                writePosition: { point in
+                    var origin = point
+                    guard let value = AXValueCreate(.cgPoint, &origin) else {
+                        throw WindowManagerError.unableToSetFrame
+                    }
+                    try self.writeFrameAttribute(kAXPositionAttribute as CFString, value: value, window: window)
                 },
-                writeSize: canResize ? { _ in
-                    try self.writeFrameAttribute(kAXSizeAttribute as CFString, value: sizeValue, window: window)
+                writeSize: canResize ? { nextSize in
+                    var size = nextSize
+                    guard let value = AXValueCreate(.cgSize, &size) else {
+                        throw WindowManagerError.unableToSetFrame
+                    }
+                    try self.writeFrameAttribute(kAXSizeAttribute as CFString, value: value, window: window)
                 } : nil,
                 read: { self.readFrameBestEffort(of: window, context: "confirming smooth frame write") },
                 readPresentedFrame: readPresentedFrame
@@ -2420,7 +2669,7 @@ final class WindowManager: WindowManaging {
             abs(appliedMin - requestedMin) <= tolerance &&
             abs(appliedMax - requestedMax) <= tolerance
 
-        return matchesBothEdges || observedAnchor(
+        return matchesBothEdges || Self.observedAnchor(
             requestedMin: requestedMin,
             requestedMax: requestedMax,
             appliedMin: appliedMin,
@@ -2456,6 +2705,7 @@ final class WindowManager: WindowManaging {
     }
 
     private func logScreenConfiguration(_ screens: [NSScreen], preferredAppKitPoint: CGPoint?) {
+        guard DebugLog.isEnabled else { return }
         let screenSummary = screens.enumerated().map { index, screen in
             let name = screen.localizedName
             return "#\(index){name=\(name), frame=\(NSStringFromRect(screen.frame)), visible=\(NSStringFromRect(screen.visibleFrame))}"
@@ -2474,6 +2724,7 @@ final class WindowManager: WindowManaging {
         axFrame: CGRect,
         appKitFrame: CGRect
     ) {
+        guard DebugLog.isEnabled else { return }
         let title = readOptionalAXAttribute(
             context: "AXTitle in logFrameRead",
             fallback: "<untitled>"
@@ -2590,9 +2841,9 @@ final class WindowManager: WindowManaging {
             return windows
         }
 
-        let orderedWindows = try windowOrdering.frontToBack(
+        let orderedWindows = windowOrdering.frontToBack(
             windows,
-            descriptor: { try windowDescriptor(for: $0) },
+            descriptor: { windowDescriptorBestEffort(for: $0) },
             using: orderedWindowDescriptors
         )
 
@@ -2616,10 +2867,10 @@ final class WindowManager: WindowManaging {
         )
     }
 
-    private func windowDescriptor(for window: AXUIElement) throws -> WindowOrderDescriptor {
+    private func windowDescriptorBestEffort(for window: AXUIElement) -> WindowOrderDescriptor {
         WindowOrderDescriptor(
             windowID: AXAttributeReader.windowIdentifier(of: window),
-            frame: try frame(of: window)
+            frame: readFrameBestEffort(of: window, context: "ordering visible windows") ?? .null
         )
     }
 

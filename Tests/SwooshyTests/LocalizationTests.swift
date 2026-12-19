@@ -9,13 +9,22 @@ struct LocalizationTests {
             L10n.localization(
                 for: nil,
                 preferredLanguages: ["zh-Hans-CN"]
-            ) == "zh-hans"
+            )?.lowercased() == "zh-hans"
         )
     }
 
     @Test
+    func simplifiedChineseRegionalIdentifiersResolveToChineseStrings() {
+        for locale in ["zh-CN", "zh-SG"] {
+            expectStrings(localeIdentifier: locale, [
+                ("menu.permission.grant", "授予辅助功能权限"),
+            ])
+        }
+    }
+
+    @Test
     func explicitLocaleIdentifierNormalizesUnderscores() {
-        #expect(L10n.localization(for: "zh_Hans_CN") == "zh-hans")
+        #expect(L10n.localization(for: "zh_Hans_CN")?.lowercased() == "zh-hans")
         expectStrings(localeIdentifier: "zh_Hans_CN", [
             ("menu.permission.grant", "授予辅助功能权限"),
         ])
@@ -46,7 +55,7 @@ struct LocalizationTests {
             ("action.center", "填充整个屏幕"),
             ("action.close_window", "关闭窗口"),
             ("action.restore_window", "恢复最小化窗口"),
-            ("action.exit_full_screen", "仅取消最大化"),
+            ("action.exit_full_screen", "仅退出全屏"),
             ("action.cycle_same_app_windows_backward", "向后切换当前应用窗口"),
             ("action.move_to_next_display", "移动到下一台显示器"),
             ("action.move_to_previous_display", "移动到上一台显示器"),
@@ -125,6 +134,37 @@ struct LocalizationTests {
 
             let missingKeys = sourceKeys.subtracting(localeKeys).sorted()
             #expect(missingKeys.isEmpty)
+        }
+    }
+
+    @Test
+    func localesShareIdenticalKeysAndFormatSpecifiers() throws {
+        var tables: [String: [String: String]] = [:]
+        for relativePath in localeResourcePaths {
+            let fileURL = packageRoot.appending(path: relativePath)
+            let contents = try String(contentsOf: fileURL, encoding: .utf8)
+            let entries = localizationEntries(in: contents)
+            let lineKeys = Set(localizationKeys(in: contents))
+            #expect(Set(entries.keys) == lineKeys, "Regex parser missed entries in \(relativePath)")
+            tables[relativePath] = entries
+        }
+
+        guard let baselinePath = localeResourcePaths.first, let baseline = tables[baselinePath] else {
+            Issue.record("No locale files configured.")
+            return
+        }
+        let baselineKeys = Set(baseline.keys)
+
+        for relativePath in localeResourcePaths.dropFirst() {
+            let entries = tables[relativePath] ?? [:]
+            let entryKeys = Set(entries.keys)
+            #expect(baselineKeys == entryKeys, "Key mismatch between \(baselinePath) and \(relativePath)")
+
+            for key in baselineKeys.intersection(entryKeys).sorted() {
+                let lhs = formatSpecifiers(in: baseline[key] ?? "")
+                let rhs = formatSpecifiers(in: entries[key] ?? "")
+                #expect(lhs == rhs, "Format specifier mismatch for '\(key)': \(lhs) vs \(rhs)")
+            }
         }
     }
 
@@ -208,6 +248,42 @@ struct LocalizationTests {
             }
 
             return String(trimmedLine[keyStart ..< keyEnd])
+        }
+    }
+
+    private func localizationEntries(in contents: String) -> [String: String] {
+        var entries: [String: String] = [:]
+        guard let regex = try? NSRegularExpression(
+            pattern: #"^\s*"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)"\s*;\s*$"#,
+            options: [.anchorsMatchLines]
+        ) else {
+            return entries
+        }
+        let range = NSRange(contents.startIndex ..< contents.endIndex, in: contents)
+        for match in regex.matches(in: contents, range: range) {
+            guard
+                match.numberOfRanges == 3,
+                let keyRange = Range(match.range(at: 1), in: contents),
+                let valueRange = Range(match.range(at: 2), in: contents)
+            else {
+                continue
+            }
+            entries[String(contents[keyRange])] = String(contents[valueRange])
+        }
+        return entries
+    }
+
+    private func formatSpecifiers(in value: String) -> [String] {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"%%|%(?:\d+\$)?[-+ #0]*(?:\d+)?(?:\.\d+)?(?:ll|l|hh|h|z|t|j|q)?[@dDuUxXoOfeEgGcCsSpaA]"#
+        ) else {
+            return []
+        }
+        let range = NSRange(value.startIndex ..< value.endIndex, in: value)
+        return regex.matches(in: value, range: range).compactMap { match in
+            guard let specRange = Range(match.range, in: value) else { return nil }
+            let token = String(value[specRange])
+            return token == "%%" ? nil : token
         }
     }
 }

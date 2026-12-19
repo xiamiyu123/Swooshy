@@ -56,17 +56,27 @@ struct SmoothDockingSizeConstraints: Equatable, Sendable {
         // If it made the frame smaller, we learned a maximum.
         if appliedFrame.width > requestedFrame.width + tolerance {
             minimumWidth = maxNonNil(minimumWidth, appliedFrame.width)
+            if let maximumWidth, let minimumWidth, minimumWidth > maximumWidth {
+                self.maximumWidth = nil
+            }
         } else if appliedFrame.width < requestedFrame.width - tolerance {
             maximumWidth = minNonNil(maximumWidth, appliedFrame.width)
+            if let minimumWidth, let maximumWidth, minimumWidth > maximumWidth {
+                self.minimumWidth = nil
+            }
         }
 
         if appliedFrame.height > requestedFrame.height + tolerance {
             minimumHeight = maxNonNil(minimumHeight, appliedFrame.height)
+            if let maximumHeight, let minimumHeight, minimumHeight > maximumHeight {
+                self.maximumHeight = nil
+            }
         } else if appliedFrame.height < requestedFrame.height - tolerance {
             maximumHeight = minNonNil(maximumHeight, appliedFrame.height)
+            if let minimumHeight, let maximumHeight, minimumHeight > maximumHeight {
+                self.minimumHeight = nil
+            }
         }
-
-        self = normalized()
     }
 
     func resolvedSize(
@@ -172,15 +182,18 @@ struct SmoothDockingResolver {
         currentWindowFrame: CGRect,
         screens: [NSScreen]
     ) -> CGRect? {
-        let desktopFrames = screens.map(\.visibleFrame).filter { !$0.isEmpty }
-        guard !desktopFrames.isEmpty else {
+        let screenBounds = screens.compactMap { screen -> WindowLayoutEngine.ScreenBounds? in
+            guard !screen.visibleFrame.isEmpty else { return nil }
+            return WindowLayoutEngine.ScreenBounds(frame: screen.frame, visibleFrame: screen.visibleFrame)
+        }
+        guard !screenBounds.isEmpty else {
             return nil
         }
 
         return layoutEngine.resolvedVisibleFrame(
             preferredPoint: preferredPoint,
             currentWindowFrame: currentWindowFrame,
-            screenFrames: desktopFrames
+            screens: screenBounds
         )?.integral
     }
 
@@ -286,7 +299,7 @@ final class SmoothDockingSession {
     private let animationDuration: () -> Duration
     private let animationNow: () -> ContinuousClock.Instant
     private let animationSleep: (ContinuousClock.Instant) async throws -> Void
-    private let beginTransition: () throws -> Void
+    private let beginTransition: () throws -> Bool
     private let endTransition: () -> Void
     private let applyFrame: (CGRect) async throws -> CGRect
     private let recordConstraintObservation: @MainActor (WindowAction, CGRect, CGRect) -> Void
@@ -314,7 +327,7 @@ final class SmoothDockingSession {
         animationSleep: @escaping (ContinuousClock.Instant) async throws -> Void = {
             try await ContinuousClock().sleep(until: $0, tolerance: .zero)
         },
-        beginTransition: @escaping () throws -> Void = {},
+        beginTransition: @escaping () throws -> Bool = { true },
         endTransition: @escaping () -> Void = {},
         applyFrame: @escaping (CGRect) async throws -> CGRect,
         recordConstraintObservation: @escaping @MainActor (WindowAction, CGRect, CGRect) -> Void = { _, _, _ in },
@@ -356,28 +369,39 @@ final class SmoothDockingSession {
             DebugLog.windows,
             "Docking [\(diagnosticContext)] target: action=\(String(describing: action)), requested=\(NSStringFromRect(requested)), resolved=\(NSStringFromRect(resolved))"
         )
-        operation = Task { @MainActor in
+        operation = Task { @MainActor [weak self] in
+            guard let initialSelf = self else { throw CancellationError() }
+            let diagnosticContext = initialSelf.diagnosticContext
+            let canResize = initialSelf.canResize
+            let endTransition = initialSelf.endTransition
             do {
                 try Task.checkCancellation()
-                try self.beginTransition()
-                defer { self.endTransition() }
-                try await self.animate(from: start, to: resolved, duration: duration)
-                let applied = try await self.settle(at: resolved, action: action, constraints: bounds)
+                let allowIntermediateAnimation = try initialSelf.beginTransition()
+                defer { endTransition() }
+                if allowIntermediateAnimation {
+                    guard let currentSelf = self else { throw CancellationError() }
+                    try await currentSelf.animate(from: start, to: resolved, duration: duration)
+                }
+                guard let currentSelf = self else { throw CancellationError() }
+                let applied = try await currentSelf.settle(at: resolved, action: action, constraints: bounds)
                 try Task.checkCancellation()
-                guard self.generation == generation else { throw CancellationError() }
-                if self.canResize {
-                    self.adaptiveSizeConstraints.incorporateObservation(
+                guard let finalSelf = self, finalSelf.generation == generation else { throw CancellationError() }
+                if canResize {
+                    finalSelf.adaptiveSizeConstraints.incorporateObservation(
                         requestedFrame: requested, appliedFrame: applied, tolerance: 1
                     )
                 }
                 DebugLog.debug(
                     DebugLog.windows,
-                    "Docking [\(self.diagnosticContext)] settled: requested=\(NSStringFromRect(resolved)), applied=\(NSStringFromRect(applied))"
+                    "Docking [\(diagnosticContext)] settled: requested=\(NSStringFromRect(resolved)), applied=\(NSStringFromRect(applied))"
                 )
                 return Result(requested: requested, applied: applied)
             } catch {
                 if !(error is CancellationError) {
-                    DebugLog.debug(DebugLog.windows, "Docking [\(self.diagnosticContext)] failed: \(error.localizedDescription)")
+                    if let currentSelf = self, currentSelf.generation == generation {
+                        currentSelf.currentAction = nil
+                    }
+                    DebugLog.debug(DebugLog.windows, "Docking [\(diagnosticContext)] failed: \(error.localizedDescription)")
                 }
                 throw error
             }
@@ -428,7 +452,11 @@ final class SmoothDockingSession {
             if framesAreClose(applied, requested) { return applied }
             guard canResize, let action else { throw WindowManagerError.unableToSetFrame }
             confirmedBounds.incorporateObservation(requestedFrame: requested, appliedFrame: applied, tolerance: 1)
-            requested = target(for: action, constraints: confirmedBounds)
+            let nextRequested = target(for: action, constraints: confirmedBounds)
+            if framesAreClose(nextRequested, requested) {
+                break
+            }
+            requested = nextRequested
         }
         throw WindowManagerError.unableToSetFrame
     }
@@ -442,7 +470,7 @@ final class SmoothDockingSession {
     }
 
     private func animate(from start: CGRect, to target: CGRect, duration: Duration) async throws {
-        guard let animateFrame, !framesAreClose(start, target) else { return }
+        guard duration > .zero, let animateFrame, !framesAreClose(start, target) else { return }
         let interval = Duration.nanoseconds(16_666_667)
         let startedAt = animationNow()
         let deadline = startedAt.advanced(by: duration)
@@ -461,8 +489,18 @@ final class SmoothDockingSession {
             let elapsed = startedAt.duration(to: now)
             let frame = transitionFrame(from: start, to: target, progress: CGFloat(elapsed / duration))
             if frame != previous {
-                try animateFrame(frame)
-                previous = frame
+                do {
+                    try animateFrame(frame)
+                    previous = frame
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    DebugLog.debug(
+                        DebugLog.windows,
+                        "Docking [\(diagnosticContext)] intermediate animation write failed; proceeding to settle: \(error.localizedDescription)"
+                    )
+                    return
+                }
             }
             // Anchor ticks to the start time; a slow write resumes at current
             // progress instead of replaying expired frames or adding a delay.
@@ -471,7 +509,18 @@ final class SmoothDockingSession {
             )
         }
         try Task.checkCancellation()
-        if previous != target { try animateFrame(target) }
+        if previous != target {
+            do {
+                try animateFrame(target)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                DebugLog.debug(
+                    DebugLog.windows,
+                    "Docking [\(diagnosticContext)] final animation write failed; proceeding to settle: \(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     private func transitionFrame(from start: CGRect, to target: CGRect, progress: CGFloat) -> CGRect {

@@ -33,7 +33,7 @@ typedef struct {
 } SwooshyMTFinger;
 
 typedef void (*SwooshyMTContactCallback)(
-    int device,
+    void *device,
     const SwooshyMTFinger *data,
     int fingerCount,
     double timestamp,

@@ -109,6 +109,7 @@ struct DockSwipeGestureRecognizerTests {
                 buffer.initialize(repeating: SwooshyMTFinger())
                 for (index, touch) in touches.enumerated() {
                     buffer[index].identifier = Int32(touch.identifier)
+                    buffer[index].state = 4
                     buffer[index].normalized.position = multitouchPoint(touch.position)
                 }
 
@@ -1004,6 +1005,11 @@ struct DockSwipeGestureRecognizerTests {
             timestamp: 1.0
         )
         fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.40, y: 0.50),
+            secondPosition: CGPoint(x: 0.60, y: 0.70),
+            timestamp: 1.5
+        )
+        fixture.receiveTwoFingerPayload(
             firstPosition: CGPoint(x: 0.60, y: 0.70),
             secondPosition: CGPoint(x: 0.80, y: 0.90),
             timestamp: 2.0
@@ -1014,17 +1020,136 @@ struct DockSwipeGestureRecognizerTests {
 
         fixture.runScheduledFrames()
 
-        #expect(fixture.deliveredFrames.count == 1)
-        #expect(fixture.deliveredFrames.first?.timestamp == 2.0)
+        #expect(fixture.deliveredFrames.count == 2)
+        #expect(fixture.deliveredFrames.map(\.timestamp) == [1.0, 2.0])
         #expect(fixture.deliveredFrames.first?.touches.count == 2)
         expect(
             fixture.deliveredFrames.first?.touches[0].position ?? .zero,
-            approximatelyEquals: CGPoint(x: 0.60, y: 0.70)
+            approximatelyEquals: CGPoint(x: 0.20, y: 0.30)
         )
         expect(
             fixture.deliveredFrames.first?.touches[1].position ?? .zero,
+            approximatelyEquals: CGPoint(x: 0.40, y: 0.50)
+        )
+        expect(
+            fixture.deliveredFrames.last?.touches[0].position ?? .zero,
+            approximatelyEquals: CGPoint(x: 0.60, y: 0.70)
+        )
+        expect(
+            fixture.deliveredFrames.last?.touches[1].position ?? .zero,
             approximatelyEquals: CGPoint(x: 0.80, y: 0.90)
         )
+    }
+
+    @MainActor
+    @Test
+    func multitouchMonitorCoalescesSubsequentBurstAfterAnchorDelivered() {
+        let fixture = MultitouchMonitorFixture()
+
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.20, y: 0.30),
+            secondPosition: CGPoint(x: 0.40, y: 0.50),
+            timestamp: 1.0
+        )
+        fixture.runScheduledFrames()
+        #expect(fixture.deliveredFrames.count == 1)
+
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.30, y: 0.40),
+            secondPosition: CGPoint(x: 0.50, y: 0.60),
+            timestamp: 1.5
+        )
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.60, y: 0.70),
+            secondPosition: CGPoint(x: 0.80, y: 0.90),
+            timestamp: 2.0
+        )
+        fixture.runScheduledFrames()
+
+        #expect(fixture.deliveredFrames.count == 2)
+        #expect(fixture.deliveredFrames.last?.timestamp == 2.0)
+        expect(
+            fixture.deliveredFrames.last?.touches[0].position ?? .zero,
+            approximatelyEquals: CGPoint(x: 0.60, y: 0.70)
+        )
+    }
+
+    @MainActor
+    @Test
+    func multitouchMonitorPreservesNewRunAnchorAcrossABABurstBeforeDrain() {
+        let fixture = MultitouchMonitorFixture()
+
+        // Run A (2F) -> 0F -> Run B (2F_1, 2F_2) all queued before draining starts.
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.10, y: 0.10),
+            secondPosition: CGPoint(x: 0.20, y: 0.20),
+            timestamp: 1.0
+        )
+        fixture.receiveZeroTouchPayload(timestamp: 1.1)
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.50, y: 0.50),
+            secondPosition: CGPoint(x: 0.60, y: 0.60),
+            timestamp: 1.2
+        )
+        fixture.receiveTwoFingerPayload(
+            firstPosition: CGPoint(x: 0.80, y: 0.80),
+            secondPosition: CGPoint(x: 0.90, y: 0.90),
+            timestamp: 1.3
+        )
+        fixture.runScheduledFrames()
+
+        #expect(fixture.deliveredFrames.map(\.timestamp) == [1.0, 1.1, 1.2, 1.3])
+    }
+
+    @Test
+    func titleBarCornerDragRecognizerRearmsOnEarlyDriftWithoutHoveredApplication() {
+        var recognizer = TitleBarCornerDragRecognizer()
+        let finder = target(dockItemName: "Finder")
+
+        _ = recognizer.process(
+            frame: twoFingerFrame(
+                CGPoint(x: 0.4, y: 0.4),
+                CGPoint(x: 0.55, y: 0.4),
+                timestamp: 0
+            ),
+            hoveredApplication: finder
+        )
+
+        #expect(
+            recognizer.process(
+                frame: twoFingerFrame(
+                    CGPoint(x: 0.46, y: 0.4),
+                    CGPoint(x: 0.61, y: 0.4),
+                    timestamp: 0.1
+                ),
+                hoveredApplication: nil
+            ) == nil
+        )
+
+        #expect(
+            recognizer.process(
+                frame: twoFingerFrame(
+                    CGPoint(x: 0.462, y: 0.4),
+                    CGPoint(x: 0.612, y: 0.4),
+                    timestamp: 1.2
+                ),
+                hoveredApplication: nil
+            ) == nil
+        )
+
+        let event = recognizer.process(
+            frame: twoFingerFrame(
+                CGPoint(x: 0.462, y: 0.4),
+                CGPoint(x: 0.612, y: 0.4),
+                timestamp: 1.65
+            ),
+            hoveredApplication: nil
+        )
+        guard case .began(let application, _, _) = event else {
+            Issue.record("Expected corner drag to keep original target when rearming with nil hoveredApplication")
+            return
+        }
+        #expect(application == finder)
     }
 
     @MainActor
@@ -1131,11 +1256,28 @@ struct DockSwipeGestureRecognizerTests {
         #expect(restartCount == 0)
     }
 
+    private final class SendableCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = 0
+
+        func increment() {
+            lock.lock()
+            storage += 1
+            lock.unlock()
+        }
+
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+    }
+
     @MainActor
     @Test
     func multitouchMonitorCleansBackendAfterFailedStart() {
         var capturedContext: UnsafeMutableRawPointer?
-        var stopCount = 0
+        let stopCount = SendableCounter()
         let monitor = MultitouchInputMonitor(
             scheduleDrain: { _ in },
             startMonitoring: { context in
@@ -1143,7 +1285,7 @@ struct DockSwipeGestureRecognizerTests {
                 return false
             },
             stopMonitoring: {
-                stopCount += 1
+                stopCount.increment()
             }
         )
 
@@ -1151,18 +1293,18 @@ struct DockSwipeGestureRecognizerTests {
 
         #expect(capturedContext != nil)
         #expect(!monitor.isMonitoringActive)
-        #expect(stopCount == 1)
+        #expect(stopCount.value == 1)
     }
 
     @MainActor
     @Test
     func multitouchMonitorStopsBackendAfterSuccessfulStart() {
-        var stopCount = 0
+        let stopCount = SendableCounter()
         let monitor = MultitouchInputMonitor(
             scheduleDrain: { _ in },
             startMonitoring: { _ in true },
             stopMonitoring: {
-                stopCount += 1
+                stopCount.increment()
             }
         )
 
@@ -1170,7 +1312,7 @@ struct DockSwipeGestureRecognizerTests {
         monitor.stop()
 
         #expect(!monitor.isMonitoringActive)
-        #expect(stopCount == 1)
+        #expect(stopCount.value == 1)
     }
 
     @MainActor
@@ -1254,7 +1396,7 @@ struct DockSwipeGestureRecognizerTests {
         // context. Exercises the passRetained/release lifecycle added to fix
         // the use-after-free on in-flight callbacks.
         var startCount = 0
-        var stopCount = 0
+        let stopCount = SendableCounter()
         let monitor = MultitouchInputMonitor(
             scheduleDrain: { _ in },
             startMonitoring: { _ in
@@ -1262,7 +1404,7 @@ struct DockSwipeGestureRecognizerTests {
                 return true
             },
             stopMonitoring: {
-                stopCount += 1
+                stopCount.increment()
             }
         )
 
@@ -1272,7 +1414,7 @@ struct DockSwipeGestureRecognizerTests {
 
         monitor.stop()
         #expect(!monitor.isMonitoringActive)
-        #expect(stopCount == 1)
+        #expect(stopCount.value == 1)
 
         // Restart must re-arm without re-retaining (the context retain is
         // established once and released only at deinit).
@@ -1281,6 +1423,99 @@ struct DockSwipeGestureRecognizerTests {
         #expect(startCount == 2)
 
         monitor.stop()
-        #expect(stopCount == 2)
+        #expect(stopCount.value == 2)
+    }
+
+    @MainActor
+    @Test
+    func multitouchMonitorFiltersNonContactStatesAndNonFiniteCoordinates() {
+        var deliveredFrames: [TrackpadTouchFrame] = []
+        let monitor = MultitouchInputMonitor(
+            scheduleDrain: { operation in
+                MainActor.assumeIsolated { operation() }
+            },
+            startMonitoring: { _ in true },
+            stopMonitoring: {}
+        )
+        monitor.onFrame = { deliveredFrames.append($0) }
+        monitor.startIfAvailable()
+
+        let entries: [(id: Int32, state: Int32, x: Float, y: Float)] = [
+            (1, 0, 0.2, 0.2),          // notTracking
+            (2, 1, 0.2, 0.2),          // startInRange
+            (3, 2, 0.2, 0.2),          // hoverInRange
+            (4, 3, 0.3, 0.4),          // makeTouch (keep)
+            (5, 4, 0.5, 0.6),          // touching (keep)
+            (6, 5, 0.2, 0.2),          // breakTouch
+            (7, 6, 0.2, 0.2),          // lingerInRange
+            (8, 7, 0.2, 0.2),          // outOfRange
+            (9, 4, .nan, 0.5),         // non-finite x
+            (10, 4, 0.5, .infinity),   // non-finite y
+        ]
+        withUnsafeTemporaryAllocation(of: SwooshyMTFinger.self, capacity: entries.count) { buffer in
+            buffer.initialize(repeating: SwooshyMTFinger())
+            for (index, entry) in entries.enumerated() {
+                buffer[index].identifier = entry.id
+                buffer[index].state = entry.state
+                buffer[index].normalized.position = SwooshyMTPoint(x: entry.x, y: entry.y)
+            }
+            monitor.receiveCallbackPayload(
+                fingers: buffer.baseAddress,
+                fingerCount: entries.count,
+                timestamp: 1.0,
+                deviceID: 1
+            )
+        }
+
+        monitor.stop()
+        #expect(deliveredFrames.count == 1)
+        #expect(deliveredFrames[0].touches.map(\.identifier) == [4, 5])
+    }
+
+    @MainActor
+    @Test
+    func multitouchMonitorIsolatesConcurrentDevicesUntilRelease() {
+        var deliveredFrames: [TrackpadTouchFrame] = []
+        let monitor = MultitouchInputMonitor(
+            scheduleDrain: { operation in
+                MainActor.assumeIsolated { operation() }
+            },
+            startMonitoring: { _ in true },
+            stopMonitoring: {}
+        )
+        monitor.onFrame = { deliveredFrames.append($0) }
+        monitor.startIfAvailable()
+
+        func sendTouch(deviceID: UInt, id: Int32, timestamp: Double) {
+            withUnsafeTemporaryAllocation(of: SwooshyMTFinger.self, capacity: 1) { buffer in
+                buffer.initialize(repeating: SwooshyMTFinger())
+                buffer[0].identifier = id
+                buffer[0].state = 4
+                buffer[0].normalized.position = SwooshyMTPoint(x: 0.5, y: 0.5)
+                monitor.receiveCallbackPayload(
+                    fingers: buffer.baseAddress,
+                    fingerCount: 1,
+                    timestamp: timestamp,
+                    deviceID: deviceID
+                )
+            }
+        }
+
+        // Device 1 starts touching.
+        sendTouch(deviceID: 1, id: 10, timestamp: 1.0)
+        // Device 2 sends both idle and active frames; both must be ignored.
+        monitor.receiveCallbackPayload(fingers: nil, fingerCount: 0, timestamp: 1.1, deviceID: 2)
+        sendTouch(deviceID: 2, id: 20, timestamp: 1.2)
+        #expect(deliveredFrames.count == 1)
+        #expect(deliveredFrames[0].touches.map(\.identifier) == [10])
+
+        // Device 1 releases; Device 2 may now take over.
+        monitor.receiveCallbackPayload(fingers: nil, fingerCount: 0, timestamp: 1.3, deviceID: 1)
+        sendTouch(deviceID: 2, id: 20, timestamp: 1.4)
+        monitor.stop()
+
+        #expect(deliveredFrames.count == 3)
+        #expect(deliveredFrames[1].touches.isEmpty)
+        #expect(deliveredFrames[2].touches.map(\.identifier) == [20])
     }
 }

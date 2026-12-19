@@ -211,8 +211,9 @@ struct DockingAnimationTimingTests {
 
     @Test
     func speedChangeAffectsNextTransitionWithoutRestartingCurrentTarget() async throws {
-        let defaults = UserDefaults(suiteName: "Swooshy.AnimationTimingTests.\(UUID().uuidString)")!
-        let settings = SettingsStore(userDefaults: defaults)
+        let scopedDefaults = ScopedUserDefaults(prefix: "Swooshy.AnimationTimingTests")
+        let defaults = scopedDefaults.defaults
+        let settings = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let clock = DockingAnimationClock()
         let start = clock.now
         var current = original
@@ -249,5 +250,31 @@ struct DockingAnimationTimingTests {
         session.finish()
         #expect(confirmations == [.milliseconds(240), .milliseconds(360)])
         #expect(durationReads == 2)
+    }
+
+    @Test
+    func transientAnimationFrameErrorProceedsToSettle() async throws {
+        let clock = DockingAnimationClock()
+        var animationAttempts = 0
+        var appliedFrames: [CGRect] = []
+        let session = SmoothDockingSession(
+            originalFrame: original, desktopFrame: desktop, baseSizeConstraints: .init(),
+            animateFrame: { _ in
+                animationAttempts += 1
+                throw WindowManagerError.unableToSetFrame
+            },
+            animationNow: { clock.now },
+            animationSleep: { try await clock.sleep(until: $0) },
+            applyFrame: { frame in
+                appliedFrames.append(frame)
+                return frame
+            }
+        )
+        session.update(action: .bottomRightQuarter)
+        let result = try await session.commit()
+        session.finish()
+        #expect(result == target)
+        #expect(animationAttempts == 1)
+        #expect(appliedFrames == [target])
     }
 }

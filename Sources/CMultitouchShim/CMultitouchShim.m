@@ -7,7 +7,8 @@
 
 typedef void *MTDeviceRef;
 typedef CFMutableArrayRef (*MTDeviceCreateListFunction)(void);
-typedef void (*MTRegisterContactFrameCallbackFunction)(MTDeviceRef, int (*)(int, const SwooshyMTFinger *, int, double, int));
+typedef void (*MTRegisterContactFrameCallbackFunction)(MTDeviceRef, int (*)(void *, const SwooshyMTFinger *, int, double, int));
+typedef void (*MTUnregisterContactFrameCallbackFunction)(MTDeviceRef, int (*)(void *, const SwooshyMTFinger *, int, double, int));
 typedef void (*MTDeviceStartFunction)(MTDeviceRef, int);
 typedef void (*MTDeviceStopFunction)(MTDeviceRef);
 
@@ -20,6 +21,7 @@ static pthread_cond_t sCallbackCond = PTHREAD_COND_INITIALIZER;
 static int sActiveCallbacks = 0;
 static MTDeviceCreateListFunction sMTDeviceCreateList = NULL;
 static MTRegisterContactFrameCallbackFunction sMTRegisterContactFrameCallback = NULL;
+static MTUnregisterContactFrameCallbackFunction sMTUnregisterContactFrameCallback = NULL;
 static MTDeviceStartFunction sMTDeviceStart = NULL;
 static MTDeviceStopFunction sMTDeviceStop = NULL;
 
@@ -39,6 +41,7 @@ static void SwooshyMTUnloadSymbols(void) {
     sLibraryHandle = NULL;
     sMTDeviceCreateList = NULL;
     sMTRegisterContactFrameCallback = NULL;
+    sMTUnregisterContactFrameCallback = NULL;
     sMTDeviceStart = NULL;
     sMTDeviceStop = NULL;
 }
@@ -77,7 +80,7 @@ static void SwooshyMTWaitForActiveCallbacks(void) {
     pthread_mutex_unlock(&sCallbackLock);
 }
 
-static int swooshy_mt_callback(int device, const SwooshyMTFinger *data, int fingerCount, double timestamp, int frame) {
+static int swooshy_mt_callback(void *device, const SwooshyMTFinger *data, int fingerCount, double timestamp, int frame) {
     SwooshyMTCallbackDidEnter();
     SwooshyMTContactCallback callback = atomic_load_explicit(&sClientCallback, memory_order_acquire);
     void *context = atomic_load_explicit(&sClientContext, memory_order_relaxed);
@@ -100,6 +103,7 @@ static bool SwooshyMTLoadSymbols(void) {
 
     sMTDeviceCreateList = (MTDeviceCreateListFunction)dlsym(sLibraryHandle, "MTDeviceCreateList");
     sMTRegisterContactFrameCallback = (MTRegisterContactFrameCallbackFunction)dlsym(sLibraryHandle, "MTRegisterContactFrameCallback");
+    sMTUnregisterContactFrameCallback = (MTUnregisterContactFrameCallbackFunction)dlsym(sLibraryHandle, "MTUnregisterContactFrameCallback");
     sMTDeviceStart = (MTDeviceStartFunction)dlsym(sLibraryHandle, "MTDeviceStart");
     sMTDeviceStop = (MTDeviceStopFunction)dlsym(sLibraryHandle, "MTDeviceStop");
 
@@ -153,6 +157,9 @@ void SwooshyMTStopMonitoring(void) {
         CFIndex count = CFArrayGetCount(sDevices);
         for (CFIndex index = 0; index < count; index++) {
             MTDeviceRef device = (MTDeviceRef)CFArrayGetValueAtIndex(sDevices, index);
+            if (sMTUnregisterContactFrameCallback != NULL) {
+                sMTUnregisterContactFrameCallback(device, swooshy_mt_callback);
+            }
             sMTDeviceStop(device);
         }
         CFRelease(sDevices);

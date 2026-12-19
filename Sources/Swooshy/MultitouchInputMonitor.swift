@@ -27,11 +27,39 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
         }
     }
 
+    fileprivate final class CallbackBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var monitor: MultitouchInputMonitor?
+
+        init(monitor: MultitouchInputMonitor) {
+            self.monitor = monitor
+        }
+
+        func clear() {
+            lock.lock()
+            monitor = nil
+            lock.unlock()
+        }
+
+        func currentMonitor() -> MultitouchInputMonitor? {
+            lock.lock()
+            defer { lock.unlock() }
+            return monitor
+        }
+    }
+
+    private struct UncheckedSendablePointer: @unchecked Sendable {
+        let pointer: UnsafeMutableRawPointer
+    }
+
     private let frameDeliveryCoalescer = FrameDeliveryCoalescer()
     private let scheduleDrain: (@escaping @MainActor () -> Void) -> Void
     private let startMonitoring: (UnsafeMutableRawPointer) -> Bool
-    private let stopMonitoring: () -> Void
+    private let stopMonitoring: @Sendable () -> Void
     private let stateLock = NSLock()
+    private let deviceLock = NSLock()
+    private var activeDeviceID: UInt?
+    private var callbackContext: UnsafeMutableRawPointer?
     private var isMonitoring = false
     private var onFrameHandler: ((TrackpadTouchFrame) -> Void)?
 
@@ -44,7 +72,7 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
         startMonitoring: @escaping (UnsafeMutableRawPointer) -> Bool = { context in
             SwooshyMTStartMonitoring(multitouchCallback, context)
         },
-        stopMonitoring: @escaping () -> Void = {
+        stopMonitoring: @escaping @Sendable () -> Void = {
             SwooshyMTStopMonitoring()
         }
     ) {
@@ -54,11 +82,43 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
     }
 
     deinit {
-        if !Thread.isMainThread {
+        stateLock.lock()
+        let wasMonitoring = isMonitoring
+        let context = callbackContext
+        isMonitoring = false
+        callbackContext = nil
+        onFrameHandler = nil
+        stateLock.unlock()
+
+        guard wasMonitoring || context != nil else { return }
+
+        let stopMonitoring = self.stopMonitoring
+        if Thread.isMainThread {
+            if let context {
+                let box = Unmanaged<CallbackBox>.fromOpaque(context).takeUnretainedValue()
+                box.clear()
+            }
+            if wasMonitoring {
+                stopMonitoring()
+            }
+            if let context {
+                Unmanaged<CallbackBox>.fromOpaque(context).release()
+            }
+        } else {
             assertionFailure("MultitouchInputMonitor deallocated off the main thread without stop()")
-        }
-        if isMonitoringActive {
-            stop()
+            let boxedContext = context.map(UncheckedSendablePointer.init(pointer:))
+            DispatchQueue.main.async {
+                if let pointer = boxedContext?.pointer {
+                    let box = Unmanaged<CallbackBox>.fromOpaque(pointer).takeUnretainedValue()
+                    box.clear()
+                }
+                if wasMonitoring {
+                    stopMonitoring()
+                }
+                if let pointer = boxedContext?.pointer {
+                    Unmanaged<CallbackBox>.fromOpaque(pointer).release()
+                }
+            }
         }
     }
 
@@ -75,12 +135,22 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
             return
         }
 
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        deviceLock.lock()
+        activeDeviceID = nil
+        deviceLock.unlock()
+        frameDeliveryCoalescer.reset()
+
+        let context = Unmanaged.passRetained(CallbackBox(monitor: self)).toOpaque()
         let didStart = startMonitoring(context)
         isMonitoring = didStart
-        frameDeliveryCoalescer.reset()
-        if !didStart {
+        if didStart {
+            callbackContext = context
+        } else {
+            let box = Unmanaged<CallbackBox>.fromOpaque(context).takeUnretainedValue()
+            box.clear()
             stopMonitoring()
+            Unmanaged<CallbackBox>.fromOpaque(context).release()
+            callbackContext = nil
         }
         stateLock.unlock()
 
@@ -103,10 +173,22 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
         // monitoring "active" but silently dropping every frame until the next
         // process launch. The handler's lifetime is owned by the controller,
         // which nils it in `shutdown()` before the final `stop()`.
+        deviceLock.lock()
+        activeDeviceID = nil
+        deviceLock.unlock()
         frameDeliveryCoalescer.reset()
-        if wasMonitoring {
+        if let context = callbackContext {
+            let box = Unmanaged<CallbackBox>.fromOpaque(context).takeUnretainedValue()
+            box.clear()
+            if wasMonitoring {
+                stopMonitoring()
+            }
+            Unmanaged<CallbackBox>.fromOpaque(context).release()
+            callbackContext = nil
+        } else if wasMonitoring {
             stopMonitoring()
         }
+        frameDeliveryCoalescer.reset()
         stateLock.unlock()
 
         DebugLog.info(DebugLog.dock, "MultitouchSupport monitoring stopped")
@@ -115,10 +197,11 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
     func receiveCallbackPayload(
         fingers: UnsafePointer<SwooshyMTFinger>?,
         fingerCount: Int,
-        timestamp: Double
+        timestamp: Double,
+        deviceID: UInt = 0
     ) {
         guard fingerCount > 0 else {
-            deliverZeroTouchFrame(timestamp: timestamp)
+            deliverTouchesFrame([], timestamp: timestamp, deviceID: deviceID)
             return
         }
 
@@ -133,38 +216,58 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
         receive(
             fingers: fingers,
             fingerCount: fingerCount,
-            timestamp: timestamp
+            timestamp: timestamp,
+            deviceID: deviceID
         )
     }
 
     fileprivate func receive(
         fingers: UnsafePointer<SwooshyMTFinger>,
         fingerCount: Int,
-        timestamp: Double
+        timestamp: Double,
+        deviceID: UInt
     ) {
         let buffer = UnsafeBufferPointer(start: fingers, count: fingerCount)
-        let touches = buffer.map {
-            TrackpadTouchSample(
-                identifier: Int($0.identifier),
-                position: CGPoint(
-                    x: CGFloat($0.normalized.position.x),
-                    y: CGFloat($0.normalized.position.y)
-                )
+        let touches: [TrackpadTouchSample] = buffer.compactMap { finger in
+            guard finger.state == 3 || finger.state == 4 else {
+                return nil
+            }
+            let x = finger.normalized.position.x
+            let y = finger.normalized.position.y
+            guard x.isFinite, y.isFinite else {
+                return nil
+            }
+            return TrackpadTouchSample(
+                identifier: Int(finger.identifier),
+                position: CGPoint(x: CGFloat(x), y: CGFloat(y))
             )
         }
+
+        deliverTouchesFrame(touches, timestamp: timestamp, deviceID: deviceID)
+    }
+
+    private func deliverTouchesFrame(
+        _ touches: [TrackpadTouchSample],
+        timestamp: Double,
+        deviceID: UInt
+    ) {
+        deviceLock.lock()
+        if let active = activeDeviceID, active != deviceID {
+            deviceLock.unlock()
+            return
+        }
+        if touches.isEmpty {
+            if activeDeviceID == deviceID {
+                activeDeviceID = nil
+            }
+        } else {
+            activeDeviceID = deviceID
+        }
+        deviceLock.unlock()
 
         enqueueForDelivery(
             TrackpadTouchFrame(
                 touches: touches,
-                timestamp: timestamp
-            )
-        )
-    }
-
-    private func deliverZeroTouchFrame(timestamp: Double) {
-        enqueueForDelivery(
-            TrackpadTouchFrame(
-                touches: [],
                 timestamp: timestamp
             )
         )
@@ -182,19 +285,17 @@ final class MultitouchInputMonitor: MultitouchMonitoring, @unchecked Sendable {
 
     @MainActor
     private func drainPendingFrames() {
-        // Snapshot the handler and monitoring flag under the lock. Gating on
-        // `isMonitoring` means an in-flight callback that lands after `stop()`
-        // (the C callback runs on a private MultitouchSupport thread) drains to
-        // nothing, while a restart (`stop()` → `startIfAvailable()`) restores
-        // delivery without the controller having to re-assign `onFrame`. The
-        // handler snapshot also guards against the controller niling `onFrame`
-        // during `shutdown()` mid-drain.
-        stateLock.lock()
-        let handler = isMonitoring ? onFrameHandler : nil
-        stateLock.unlock()
-
+        // Check `isMonitoring` and snapshot `onFrameHandler` on each frame so a
+        // mid-drain `stop()` or `shutdown()` stops delivery immediately, while a
+        // restart (`stop()` → `startIfAvailable()`) restores delivery without
+        // the controller having to re-assign `onFrame`.
         while let frame = frameDeliveryCoalescer.nextFrameForDrain() {
-            handler?(frame)
+            stateLock.lock()
+            let stillActive = isMonitoring
+            let activeHandler = stillActive ? onFrameHandler : nil
+            stateLock.unlock()
+            guard stillActive else { break }
+            activeHandler?(frame)
         }
     }
 }
@@ -206,10 +307,17 @@ private final class FrameDeliveryCoalescer {
         case scheduleDrain
     }
 
+    private struct QueuedEntry {
+        let frame: TrackpadTouchFrame
+        let runID: UInt64
+    }
+
     private let lock = NSLock()
-    private var queuedFrames: [TrackpadTouchFrame] = []
+    private var queuedFrames: [QueuedEntry] = []
     private var drainScheduled = false
     private var lastQueuedFingerCount = -1
+    private var currentRunID: UInt64 = 0
+    private var deliveredAnchorForCurrentRun = false
 
     func enqueue(_ frame: TrackpadTouchFrame) -> EnqueueResult {
         lock.lock()
@@ -219,14 +327,28 @@ private final class FrameDeliveryCoalescer {
             return .ignored
         }
 
-        lastQueuedFingerCount = frame.touches.count
+        let fingerCount = frame.touches.count
+        if fingerCount != lastQueuedFingerCount {
+            currentRunID &+= 1
+            deliveredAnchorForCurrentRun = false
+        }
+        lastQueuedFingerCount = fingerCount
+
         if
             let lastIndex = queuedFrames.indices.last,
-            sameCoalescingBucket(lhs: queuedFrames[lastIndex], rhs: frame)
+            queuedFrames[lastIndex].runID == currentRunID
         {
-            queuedFrames[lastIndex] = frame
+            // Keep the first (anchor) frame of each touch-count run intact until
+            // it has been drained so gesture recognizers don't lose initial contact.
+            if lastIndex > 0, queuedFrames[lastIndex - 1].runID == currentRunID {
+                queuedFrames[lastIndex] = QueuedEntry(frame: frame, runID: currentRunID)
+            } else if !deliveredAnchorForCurrentRun {
+                queuedFrames.append(QueuedEntry(frame: frame, runID: currentRunID))
+            } else {
+                queuedFrames[lastIndex] = QueuedEntry(frame: frame, runID: currentRunID)
+            }
         } else {
-            queuedFrames.append(frame)
+            queuedFrames.append(QueuedEntry(frame: frame, runID: currentRunID))
         }
 
         guard !drainScheduled else {
@@ -242,7 +364,11 @@ private final class FrameDeliveryCoalescer {
         defer { lock.unlock() }
 
         if !queuedFrames.isEmpty {
-            return queuedFrames.removeFirst()
+            let entry = queuedFrames.removeFirst()
+            if entry.runID == currentRunID {
+                deliveredAnchorForCurrentRun = true
+            }
+            return entry.frame
         }
 
         drainScheduled = false
@@ -256,22 +382,13 @@ private final class FrameDeliveryCoalescer {
         queuedFrames = []
         drainScheduled = false
         lastQueuedFingerCount = -1
-    }
-
-    private func sameCoalescingBucket(
-        lhs: TrackpadTouchFrame,
-        rhs: TrackpadTouchFrame
-    ) -> Bool {
-        coalescingBucket(for: lhs) == coalescingBucket(for: rhs)
-    }
-
-    private func coalescingBucket(for frame: TrackpadTouchFrame) -> Int {
-        frame.touches.count
+        currentRunID = 0
+        deliveredAnchorForCurrentRun = false
     }
 }
 
 private func multitouchCallback(
-    _ device: Int32,
+    _ device: UnsafeMutableRawPointer?,
     _ data: UnsafePointer<SwooshyMTFinger>?,
     _ fingerCount: Int32,
     _ timestamp: Double,
@@ -279,10 +396,12 @@ private func multitouchCallback(
     _ context: UnsafeMutableRawPointer?
 ) {
     guard let context else { return }
-    let monitor = Unmanaged<MultitouchInputMonitor>.fromOpaque(context).takeUnretainedValue()
+    let box = Unmanaged<MultitouchInputMonitor.CallbackBox>.fromOpaque(context).takeUnretainedValue()
+    guard let monitor = box.currentMonitor() else { return }
     monitor.receiveCallbackPayload(
         fingers: data,
         fingerCount: Int(fingerCount),
-        timestamp: timestamp
+        timestamp: timestamp,
+        deviceID: device.map { UInt(bitPattern: $0) } ?? 0
     )
 }

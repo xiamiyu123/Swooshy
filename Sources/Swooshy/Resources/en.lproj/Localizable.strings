@@ -23,7 +23,7 @@
 "action.close_window" = "Close Window";
 "action.close_tab" = "Close Tab";
 "action.quit_application" = "Quit Application";
-"action.toggle_full_screen" = "Maximize";
+"action.toggle_full_screen" = "Toggle Full Screen";
 "action.exit_full_screen" = "Exit Full Screen Only";
 "action.cycle_same_app_windows_forward" = "Cycle Same-App Windows Forward";
 "action.cycle_same_app_windows_backward" = "Cycle Same-App Windows Backward";
@@ -37,22 +37,19 @@
 "alert.permission_required.title" = "Accessibility Permission Required";
 "alert.permission_required.message" = "Swooshy needs Accessibility permission to read and move the focused window.\nOpen System Settings > Privacy & Security > Accessibility, enable Swooshy, then refresh this menu.";
 "alert.window_action_failed.title" = "Unable to Execute Action";
-"alert.about.title" = "How to Use Swooshy";
-"alert.about.message" = "Quick start:\n1. Click the menu bar icon and make sure Accessibility permission is granted.\n2. Open Settings… to customize gesture mappings and global hotkeys.\n3. Hover the pointer over a Dock item, then use two-finger gestures to control that app's windows.\n4. Hover the pointer over the target window's title bar, then use two-finger gestures to control that window.\n\nIf permissions or behavior are abnormal, remove Swooshy from Accessibility settings, grant permission again, then choose Refresh Permission State from the menu and try again.";
 
 "welcome.window.title" = "Welcome";
 "welcome.title" = "Welcome to Swooshy";
 "welcome.message" = "Before gestures and shortcuts work reliably, please complete a quick first-time setup.";
 "welcome.step.permission" = "Grant Accessibility permission when prompted so Swooshy can read and move windows.";
-"welcome.step.settings" = "Swooshy will then open Settings so you can review gesture mappings and shortcuts.";
+"welcome.step.settings" = "Open Settings anytime to review gesture mappings, shortcuts, and app exclusions.";
+"welcome.step.guide" = "Follow the short guide or open Settings anytime to customize gestures and shortcuts.";
 "welcome.permission.granted" = "Accessibility permission is granted.";
 "welcome.permission.missing" = "Accessibility permission has not been granted yet.";
 "welcome.permission.troubleshooting" = "If you installed Swooshy in a different way before, Accessibility permission may fail to stick. In that case, remove Swooshy from the Accessibility list in System Settings and authorize it again.";
 "welcome.grant_permission_action" = "Grant Permission";
 "welcome.refresh_permission_action" = "Refresh Permission Status";
 "welcome.open_settings_action" = "Open Settings";
-"welcome.primary_action" = "Grant Permission and Open Settings";
-"welcome.secondary_action" = "Later";
 "guide.page_format" = "Page %1$d of %2$d";
 "guide.previous_action" = "Back";
 "guide.next_action" = "Next";
@@ -85,9 +82,9 @@
 "guide.page.titlebar_horizontal.message" = "The title bar trigger area also supports horizontal swipes for fast window arrangement.";
 "guide.page.titlebar_horizontal.bullet1" = "Two-finger swipe left: snap the current window to the left half of the screen.";
 "guide.page.titlebar_horizontal.bullet2" = "Two-finger swipe right: snap the current window to the right half of the screen.";
-"guide.page.titlebar_horizontal.bullet3" = "Hold-to-release mode moves the real window toward its snap target immediately. Press Esc or reverse the gesture to return it to the original frame before release.";
+"guide.page.titlebar_horizontal.bullet3" = "In \"Execute on Release\" mode, the real window moves toward its snap target immediately. Press Esc or reverse the gesture to return it to its original frame before release.";
 
-"guide.page.corner_snap.title" = "Title Bar Gestures: Corner Snap Mode";
+"guide.page.corner_snap.title" = "Corner Snap Mode";
 "guide.page.corner_snap.message" = "After hovering over the title bar or Dock, you can also long-press briefly to switch into corner snapping.";
 "guide.page.corner_snap.bullet1" = "Two-finger long press for 0.2 seconds, then drag toward a corner to enter corner snap mode.";
 "guide.page.corner_snap.bullet2" = "While corner snap mode is active, sliding toward a screen edge lets you dock the app into one of the four corners.";
@@ -109,7 +106,7 @@
 "guide.page.interaction.message" = "Swooshy supports two different gesture interaction styles. Choose the one that feels most intuitive to you; you can also change this later in Settings > Gestures.";
 "guide.page.interaction.immediate.title" = "Trigger Immediately";
 "guide.page.interaction.immediate.description" = "Action performs as soon as the gesture threshold is met. Fast, direct, and responsive.";
-"guide.page.interaction.on_release.title" = "Trigger on Release";
+"guide.page.interaction.on_release.title" = "Execute on Release";
 "guide.page.interaction.on_release.description" = "Preview the action via HUD during the gesture; the action only triggers when you lift your fingers. Supports cancellation via reverse motion or Esc.";
 
 "guide.page.danger_confirmation.title" = "Second Confirmation for Risky Gestures";
@@ -143,7 +140,6 @@
 "settings.launch_at_login.requires_approval" = "macOS still needs approval for this login item in System Settings.";
 "settings.launch_at_login.error" = "Unable to update launch-at-login. Make sure the app is in Applications and try again.";
 "settings.status_item_icon.label" = "Menu bar icon";
-"settings.status_item_icon.footer" = "";
 "settings.status_item_window_actions_collapsed.enabled" = "Collapse window actions in status menu";
 "settings.status_item_window_actions_collapsed.footer" = "When enabled, window action items move into a single submenu to keep the status menu shorter.";
 "settings.status_item_icon.swooshy" = "Swooshy";
@@ -157,7 +153,7 @@
 "settings.dock_gestures.enabled" = "Enable Dock gestures";
 "settings.title_bar_gestures.enabled" = "Enable title-bar gestures";
 "settings.gesture_hud.style.label" = "Gesture HUD style";
-"settings.gesture_hud.footer" = "Dock and title-bar gestures share the same trackpad monitor. Choose how the on-screen gesture HUD should look.";
+"settings.gesture_hud.footer" = "Choose how the on-screen gesture HUD should look.";
 "settings.gesture_hud.position.label" = "Gesture HUD position";
 "settings.gesture_hud.position.follow_pointer" = "Follow pointer";
 "settings.gesture_hud.position.top_center" = "Top center of current display";
@@ -166,7 +162,6 @@
 "settings.gesture_hud.offset.horizontal.label" = "Horizontal offset (right +)";
 "settings.gesture_hud.offset.vertical.label" = "Vertical offset (up +)";
 "settings.gesture_hud.offset.footer" = "Custom offsets are applied to the follow-pointer position.";
-"settings.gesture_execute_on_release.enabled" = "Execute gesture on release";
 "settings.gesture_execute_on_release.footer" = "When enabled, supported snap gestures start moving the real window immediately, but the action is only committed after you lift your fingers. Press Esc to cancel a pending gesture and return the window.";
 "settings.gesture_hud.style.classic" = "Detailed";
 "settings.gesture_hud.style.elegant" = "Elegant";
@@ -194,6 +189,7 @@
 "settings.gesture_exclusions.remove" = "Remove excluded app";
 "settings.gesture_exclusions.summary.all" = "All gestures disabled";
 "settings.gesture_exclusions.summary.none" = "No gestures disabled";
+"settings.gesture_exclusions.summary.selected_one" = "1 gesture disabled";
 "settings.gesture_exclusions.summary.selected_format" = "%d gestures disabled";
 "settings.gesture_exclusions.running_picker.title" = "Add Running App";
 "settings.gesture_exclusions.running_picker.search" = "Search apps";
@@ -221,12 +217,10 @@
 "settings.title_bar_gestures.reset" = "Reset title-bar actions";
 "settings.title_bar_gestures.corner_drag.enabled" = "Long press to enter corner snap mode";
 "settings.advanced.title_bar_overlay_protection.enabled" = "Ignore gestures when another overlay covers the pointer";
-"settings.advanced.title_bar_overlay_protection.footer" = "Enabling this reduces unintended gestures by checking that Swooshy only targets the intended app when triggering a Dock or Title-bar gesture. This prevents accidentally swiping on unrelated pop-ups, notifications, or overlay-based app windows.";
+"settings.advanced.title_bar_overlay_protection.footer" = "Checks that the pointer belongs to the intended frontmost app before triggering a Dock or title-bar gesture, reducing accidental triggers on pop-ups, notifications, or overlay windows. Turn this off if macOS occasionally reports an unexpected pointer owner.";
 "settings.advanced.smart_pinch_exit_full_screen.enabled" = "Smart Pinch In to Exit Full Screen";
 "settings.advanced.smart_pinch_exit_full_screen.footer" = "When the app is in Native Full Screen (with the Title-bar hovering down), Title-bar 'Pinch In' gestures will be intelligently intercepted as 'Exit Full Screen', regardless of their actual mapping in the Settings. This prevents unintended app closure when you actually just meant to leave the Virtual Desktop space.";
 "settings.danger_gesture_confirmation.title" = "Danger gesture confirmation";
-"settings.danger_gesture_confirmation.description" = "Choose which gestures require a second confirmation. When a selected gesture triggers, it does not run right away: a prompt appears, and you repeat the same gesture before the confirmation window ends. Otherwise it is cancelled.";
-"settings.danger_gesture_confirmation.maps_to_format" = "Current action: %@";
 "settings.danger_gesture_confirmation.footer" = "Require a second confirmation for hard-to-undo gestures like Close Window or Quit Application. When on, a shield appears beside each Dock and title-bar gesture mapping so you can choose which ones to protect.";
 "settings.danger_gesture_confirmation.toggle.help" = "Require a second confirmation before this gesture runs";
 "settings.danger_gesture_confirmation.duration.label" = "Confirmation window";
@@ -243,6 +237,7 @@
 "settings.shortcuts.handler_unavailable.message" = "Swooshy could not install its global hotkey listener, so recorded shortcuts will not work right now. Try restarting Swooshy; if it keeps happening, check debug logs or temporarily disable global hotkeys.";
 "settings.shortcuts.reset" = "Reset shortcut defaults";
 
+"about.version.development_build" = "Development Build";
 "settings.about.version_format" = "Version %@";
 "settings.about.github.title" = "GitHub Repository";
 "settings.about.github.subtitle" = "Source code, issues, and project updates";
@@ -268,9 +263,6 @@
 "settings.about.download_update.button" = "Open Latest Release";
 "settings.about.open_releases.button" = "Open Releases";
 
-"settings.advanced.open" = "Advanced Settings…";
-"settings.advanced.footer" = "Fine-tune gesture trigger sensitivity and reverse-swipe cancellation.";
-"settings.advanced.title" = "Advanced Settings";
 "settings.advanced.section.sensitivity" = "Gesture Sensitivity";
 "settings.advanced.swipe_sensitivity.label" = "Swipe sensitivity";
 "settings.advanced.pinch_sensitivity.label" = "Pinch sensitivity";
@@ -278,14 +270,13 @@
 "settings.advanced.corner_drag_hold_duration.label" = "Corner snap hold delay";
 "settings.advanced.section.cancel" = "Gesture Cancellation";
 "settings.advanced.reverse_cancel.enabled" = "Cancel gesture on reverse movement";
-"settings.advanced.reverse_cancel.footer" = "When enabled and \"Execute on release\" is active, moving your fingers back in the opposite direction will cancel the pending gesture.";
+"settings.advanced.reverse_cancel.footer" = "When enabled and \"Execute on Release\" is active, moving your fingers back in the opposite direction will cancel the pending gesture.";
 "settings.advanced.reverse_cancel_sensitivity.label" = "Cancel sensitivity";
 "settings.advanced.sensitivity.low" = "Low";
 "settings.advanced.sensitivity.high" = "High";
 "settings.advanced.section.other" = "Other";
 "settings.advanced.section.logging" = "Logging";
 "settings.advanced.reset_defaults" = "Reset Advanced Settings";
-"settings.advanced.done" = "Done";
 "settings.advanced.debug_logging.footer" = "When enabled, logs are written to %@.";
 
 "settings.experimental.section" = "Experimental";
@@ -301,10 +292,8 @@
 "guide.page.experimental.message" = "Swooshy includes a few experimental features you can opt into. These are disabled by default but can be turned on in Advanced Settings.\n\nNote: Experimental features are not guaranteed to work and may be unstable.";
 "guide.page.experimental.bullet1" = "Smart tab close: when gesturing to close or quit on a supported browser or on a supported VS Code-based editor, Swooshy detects if the pointer is over a specific tab and closes only that tab via a simulated middle-click.";
 "guide.page.experimental.bullet2" = "If the pointer is not over any tab, the gesture falls back to the normal close-window or quit behavior.";
-"guide.page.experimental.bullet3" = "Supports major browsers, and also supports VS Code-based editors such as Visual Studio Code, Cursor, Antigravity, and more.";
+"guide.page.experimental.bullet3" = "Supports major browsers (Safari supports the top tab bar only, not the sidebar), and also supports VS Code-based editors such as Visual Studio Code, Cursor, Antigravity, and more.";
 "guide.page.experimental.bullet4" = "Display move actions: expose shortcuts and gesture mappings for moving the focused window to the next or previous display.";
-"confirmation.pinch_again.close_window" = "Pinch again to close window";
-"confirmation.pinch_again.quit_application" = "Pinch again to quit app";
 "confirmation.repeat_gesture.format" = "Repeat the gesture to confirm: %@";
 
 "error.permission_missing" = "Accessibility permission is missing. Enable Swooshy in System Settings and try again.";

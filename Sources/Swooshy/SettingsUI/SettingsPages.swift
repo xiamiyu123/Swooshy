@@ -2,7 +2,7 @@ import SwiftUI
 
 struct GeneralSettingsPage: View {
     @Bindable var settingsStore: SettingsStore
-    @Binding var launchAtLoginController: LaunchAtLoginController
+    let launchAtLoginController: LaunchAtLoginController
 
     private var preferredLanguages: [String] {
         settingsStore.preferredLanguages
@@ -35,7 +35,7 @@ struct GeneralSettingsPage: View {
         SettingsPageContainer {
             GeneralSettingsSection(
                 settingsStore: settingsStore,
-                launchAtLoginController: $launchAtLoginController,
+                launchAtLoginController: launchAtLoginController,
                 languageOptions: languageOptions,
                 statusItemIconOptions: statusItemIconOptions
             )
@@ -113,20 +113,24 @@ struct DockGestureMappingsPage: View {
     }
 
     private var rows: [GestureActionRowModel<DockGestureKind, DockGestureAction>] {
-        let availableActions = settingsStore.availableDockGestureActions.map { action in
-            SettingsPickerOption(
-                value: action,
-                title: action.title(preferredLanguages: preferredLanguages),
-                isDisabled: action == .closeTab && !settingsStore.experimentalBrowserTabCloseEnabled
-            )
-        }
-
         return DockGestureKind.allCases.map { gesture in
-            GestureActionRowModel(
+            let selectedAction = settingsStore.dockGestureAction(for: gesture)
+            let availableActions = settingsStore.availableDockGestureActions
+                .filter { action in
+                    action == selectedAction ||
+                        !(action == .closeTab && !settingsStore.experimentalBrowserTabCloseEnabled)
+                }
+                .map { action in
+                    SettingsPickerOption(
+                        value: action,
+                        title: action.title(preferredLanguages: preferredLanguages)
+                    )
+                }
+            return GestureActionRowModel(
                 gesture: gesture,
                 title: gesture.title(preferredLanguages: preferredLanguages),
                 isEnabled: settingsStore.dockGestureIsEnabled(for: gesture),
-                selectedAction: settingsStore.dockGestureAction(for: gesture),
+                selectedAction: selectedAction,
                 availableActions: availableActions
             )
         }
@@ -156,21 +160,25 @@ struct TitleBarGestureMappingsPage: View {
     }
 
     private var rows: [GestureActionRowModel<DockGestureKind, WindowAction>] {
-        let availableActions = settingsStore.availableWindowGestureActions.map { action in
-            SettingsPickerOption(
-                value: action,
-                title: action.title(preferredLanguages: preferredLanguages),
-                isDisabled: action == .closeTab && !settingsStore.experimentalBrowserTabCloseEnabled
-            )
-        }
-
         return TitleBarGestureBindings.supportedGestures.map { gesture in
-            GestureActionRowModel(
+            let selectedAction = settingsStore.titleBarGestureAction(for: gesture)
+                ?? TitleBarGestureBindings.fallbackBinding(for: gesture).action
+            let availableActions = settingsStore.availableWindowGestureActions
+                .filter { action in
+                    action == selectedAction ||
+                        !(action == .closeTab && !settingsStore.experimentalBrowserTabCloseEnabled)
+                }
+                .map { action in
+                    SettingsPickerOption(
+                        value: action,
+                        title: action.title(preferredLanguages: preferredLanguages)
+                    )
+                }
+            return GestureActionRowModel(
                 gesture: gesture,
                 title: gesture.title(preferredLanguages: preferredLanguages),
                 isEnabled: settingsStore.titleBarGestureIsEnabled(for: gesture),
-                selectedAction: settingsStore.titleBarGestureAction(for: gesture)
-                    ?? TitleBarGestureBindings.fallbackBinding(for: gesture).action,
+                selectedAction: selectedAction,
                 availableActions: availableActions
             )
         }
@@ -194,6 +202,7 @@ struct TitleBarGestureMappingsPage: View {
 struct HotKeysSettingsPage: View {
     @Bindable var settingsStore: SettingsStore
     @Bindable var hotKeyRegistrationStatusStore: HotKeyRegistrationStatusStore
+    var onShortcutRecordingChanged: (Bool) -> Void = { _ in }
 
     private var rows: [HotKeyRowModel] {
         HotKeySettingsRowFactory.rows(
@@ -207,7 +216,8 @@ struct HotKeysSettingsPage: View {
             HotKeysSection(
                 settingsStore: settingsStore,
                 registrationStatusStore: hotKeyRegistrationStatusStore,
-                rows: rows
+                rows: rows,
+                onShortcutRecordingChanged: onShortcutRecordingChanged
             )
         }
     }

@@ -17,7 +17,7 @@ struct SettingsStoreTests {
     @Test
     func persistsLanguageAndHotKeyPreferences() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.languageOverride = .simplifiedChinese
         store.hotKeysEnabled = false
         store.dockingAnimationDurationMilliseconds = 180
@@ -26,8 +26,8 @@ struct SettingsStoreTests {
         store.titleBarGesturesEnabled = false
         store.dockCornerDragSnapEnabled = false
         store.titleBarCornerDragSnapEnabled = false
-        store.collapseStatusItemWindowActions = true
-        store.titleBarOverlayProtectionEnabled = true
+        store.collapseStatusItemWindowActions = false
+        store.titleBarOverlayProtectionEnabled = false
         store.experimentalBrowserTabCloseEnabled = true
         store.experimentalDisplayMoveActionsEnabled = true
         store.smartBrowserTabCloseEnabled = true
@@ -45,7 +45,7 @@ struct SettingsStoreTests {
         store.updateTitleBarGestureAction(.maximize, for: .swipeLeft)
         store.updateTitleBarGestureEnabled(false, for: .swipeLeft)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.languageOverride == .simplifiedChinese)
         #expect(!reloadedStore.hotKeysEnabled)
@@ -55,8 +55,8 @@ struct SettingsStoreTests {
         #expect(!reloadedStore.titleBarGesturesEnabled)
         #expect(!reloadedStore.dockCornerDragSnapEnabled)
         #expect(!reloadedStore.titleBarCornerDragSnapEnabled)
-        #expect(reloadedStore.collapseStatusItemWindowActions)
-        #expect(reloadedStore.titleBarOverlayProtectionEnabled)
+        #expect(!reloadedStore.collapseStatusItemWindowActions)
+        #expect(!reloadedStore.titleBarOverlayProtectionEnabled)
         #expect(reloadedStore.experimentalBrowserTabCloseEnabled)
         #expect(reloadedStore.experimentalDisplayMoveActionsEnabled)
         #expect(reloadedStore.smartBrowserTabCloseEnabled)
@@ -81,7 +81,7 @@ struct SettingsStoreTests {
         defaults.set(true, forKey: "settings.closeAndQuitConfirmationEnabled")
         defaults.set("swipeUp", forKey: "settings.dangerGestureConfirmationGesture")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         // Default bindings map Dock pinch in → quit and title-bar pinch in → close,
         // so migration should seed exactly those two and nothing else.
@@ -95,7 +95,7 @@ struct SettingsStoreTests {
         #expect(defaults.object(forKey: "settings.closeAndQuitConfirmationEnabled") == nil)
         #expect(defaults.object(forKey: "settings.dangerGestureConfirmationGesture") == nil)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.dangerGestureConfirmationEnabled)
         #expect(reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .dock))
         #expect(reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .titleBar))
@@ -106,7 +106,7 @@ struct SettingsStoreTests {
         let defaults = makeUserDefaults()
         defaults.set(false, forKey: "settings.closeAndQuitConfirmationEnabled")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.dangerGestureConfirmationSelections.isEmpty)
         #expect(defaults.object(forKey: "settings.closeAndQuitConfirmationEnabled") == nil)
@@ -115,13 +115,13 @@ struct SettingsStoreTests {
     @Test
     func existingDangerGestureSelectionsAreNotOverwrittenByLegacyMigration() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.updateDangerGestureConfirmation(true, for: .swipeDown, on: .dock)
 
         // A stale legacy toggle must not clobber an already-migrated selection set.
         defaults.set(true, forKey: "settings.closeAndQuitConfirmationEnabled")
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.requiresDangerGestureConfirmation(.swipeDown, on: .dock))
         #expect(!reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .dock))
         #expect(defaults.object(forKey: "settings.closeAndQuitConfirmationEnabled") == nil)
@@ -138,7 +138,7 @@ struct SettingsStoreTests {
         defaults.set(try JSONEncoder().encode(titleBarBindings), forKey: "settings.titleBarGestureBindings")
         defaults.set(true, forKey: "settings.pinchCloseConfirmationEnabled")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.dangerGestureConfirmationEnabled)
         #expect(store.requiresDangerGestureConfirmation(.pinchIn, on: .titleBar))
@@ -146,7 +146,7 @@ struct SettingsStoreTests {
         #expect(!store.requiresDangerGestureConfirmation(.swipeUp, on: .titleBar))
         #expect(defaults.object(forKey: "settings.pinchCloseConfirmationEnabled") == nil)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.dangerGestureConfirmationEnabled)
         #expect(reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .titleBar))
         #expect(reloadedStore.requiresDangerGestureConfirmation(.pinchOut, on: .titleBar))
@@ -156,7 +156,7 @@ struct SettingsStoreTests {
     @Test
     func staleLegacyPinchCloseConfirmationDoesNotOverwriteExistingDangerSelections() throws {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.updateDangerGestureConfirmation(true, for: .swipeDown, on: .dock)
 
         let titleBarBindings = [
@@ -165,7 +165,7 @@ struct SettingsStoreTests {
         defaults.set(try JSONEncoder().encode(titleBarBindings), forKey: "settings.titleBarGestureBindings")
         defaults.set(true, forKey: "settings.pinchCloseConfirmationEnabled")
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.requiresDangerGestureConfirmation(.swipeDown, on: .dock))
         #expect(!reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .titleBar))
@@ -177,7 +177,7 @@ struct SettingsStoreTests {
         let defaults = makeUserDefaults()
         defaults.set(false, forKey: "settings.pinchCloseConfirmationEnabled")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(!store.dangerGestureConfirmationEnabled)
         #expect(store.dangerGestureConfirmationSelections.isEmpty)
@@ -187,19 +187,19 @@ struct SettingsStoreTests {
     @Test
     func dangerGestureConfirmationMasterSwitchDefaultsOnWhenSelectionsExist() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.updateDangerGestureConfirmation(true, for: .swipeDown, on: .dock)
 
         // Existing installs that already protected gestures should keep the
         // feature on after the master switch is introduced.
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.dangerGestureConfirmationEnabled)
     }
 
     @Test
     func dangerGestureConfirmationMasterSwitchDefaultsOffWhenNoSelections() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         // A clean install opts in explicitly rather than showing the shields.
         #expect(!store.dangerGestureConfirmationEnabled)
@@ -208,14 +208,14 @@ struct SettingsStoreTests {
     @Test
     func dangerGestureConfirmationMasterSwitchPreservesSelectionsWhenToggledOff() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.dangerGestureConfirmationEnabled = true
         store.updateDangerGestureConfirmation(true, for: .swipeDown, on: .dock)
         store.dangerGestureConfirmationEnabled = false
 
         // Turning the feature off hides the controls but must not discard the
         // per-gesture choices, so flipping it back on restores them.
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(!reloadedStore.dangerGestureConfirmationEnabled)
         #expect(reloadedStore.requiresDangerGestureConfirmation(.swipeDown, on: .dock))
     }
@@ -223,7 +223,7 @@ struct SettingsStoreTests {
     @Test
     func firstEnableProtectsCloseWindowAndQuitApplicationGestures() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         // Clean install starts with no protected gestures.
         #expect(store.dangerGestureConfirmationSelections.isEmpty)
@@ -241,7 +241,7 @@ struct SettingsStoreTests {
     @Test
     func firstEnableSeedRunsOnceAndDoesNotResurrectRemovedProtections() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         store.dangerGestureConfirmationEnabled = true
         // User decides Quit Application does not need a confirmation after all.
@@ -253,7 +253,7 @@ struct SettingsStoreTests {
         #expect(!store.requiresDangerGestureConfirmation(.pinchIn, on: .dock))
 
         // The decision also survives a relaunch.
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         reloadedStore.dangerGestureConfirmationEnabled = false
         reloadedStore.dangerGestureConfirmationEnabled = true
         #expect(!reloadedStore.requiresDangerGestureConfirmation(.pinchIn, on: .dock))
@@ -262,10 +262,10 @@ struct SettingsStoreTests {
     @Test
     func persistsDebugLoggingPreference() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.debugLoggingEnabled = true
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.debugLoggingEnabled)
     }
@@ -273,7 +273,7 @@ struct SettingsStoreTests {
     @Test
     func persistsGestureExclusionRules() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let app = makeAppIdentity(name: "Canvas", bundleIdentifier: "com.example.Canvas")
         let target = InteractionTarget.application(app, source: .dockAppItem(DockItemHandle()))
 
@@ -284,7 +284,7 @@ struct SettingsStoreTests {
             )
         )
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.gestureExclusionRules.count == 1)
         #expect(reloadedStore.isGestureExcluded(.pinchIn, on: .dock, for: target))
@@ -356,11 +356,11 @@ struct SettingsStoreTests {
     @Test
     func persistsCustomHotKeyBinding() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.updateHotKeyKey(.w, for: .maximize)
         store.updateHotKeyModifiers(.commandShift, for: .maximize)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let binding = reloadedStore.hotKeyBinding(for: .maximize)
 
         #expect(binding.key == .w)
@@ -391,7 +391,7 @@ struct SettingsStoreTests {
         let legacyBindings = HotKeyBindings.defaults.filter { $0.action != .toggleFullScreen }
         defaults.set(try JSONEncoder().encode(legacyBindings), forKey: "settings.hotKeyBindings")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         let originalCenter = store.hotKeyBinding(for: .center)
 
         store.updateHotKeyBinding(
@@ -418,13 +418,13 @@ struct SettingsStoreTests {
     @Test
     func welcomeGuideFlagIsConsumedOnlyOnceAndPersists() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(!store.hasSeenWelcomeGuide)
         #expect(store.consumeWelcomeGuidePresentationFlag())
         #expect(store.hasSeenWelcomeGuide)
         #expect(!store.consumeWelcomeGuidePresentationFlag())
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.hasSeenWelcomeGuide)
         #expect(!reloadedStore.consumeWelcomeGuidePresentationFlag())
     }
@@ -432,7 +432,7 @@ struct SettingsStoreTests {
     @Test
     func resetPersistedConfigurationClearsStoredValues() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.languageOverride = .simplifiedChinese
         store.hotKeysEnabled = false
         store.dockingAnimationDurationMilliseconds = 400
@@ -440,10 +440,12 @@ struct SettingsStoreTests {
         store.titleBarGesturesEnabled = false
         store.dockCornerDragSnapEnabled = false
         store.titleBarCornerDragSnapEnabled = false
-        store.collapseStatusItemWindowActions = true
-        store.titleBarOverlayProtectionEnabled = true
+        store.collapseStatusItemWindowActions = false
+        store.titleBarOverlayProtectionEnabled = false
         store.smartPinchExitFullScreenEnabled = false
+        store.experimentalBrowserTabCloseEnabled = true
         store.smartBrowserTabCloseEnabled = true
+        #expect(store.smartBrowserTabCloseEnabled)
         store.updateDangerGestureConfirmation(true, for: .pinchOut, on: .dock)
         store.dangerGestureConfirmationDuration = 8
         store.titleBarTriggerHeight = 40
@@ -463,7 +465,7 @@ struct SettingsStoreTests {
         )
 
         SettingsStore.resetPersistedConfiguration(in: defaults)
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.languageOverride == .system)
         #expect(reloadedStore.hotKeysEnabled)
@@ -525,7 +527,7 @@ struct SettingsStoreTests {
         let defaults = makeUserDefaults()
         defaults.set("futurePosition", forKey: "settings.gestureHUDPosition")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.gestureHUDPosition == .followPointer)
     }
@@ -545,7 +547,7 @@ struct SettingsStoreTests {
             forKey: "settings.gestureHUDVerticalOffset"
         )
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.gestureHUDHorizontalOffset == SettingsStore.maximumGestureHUDOffset)
         #expect(store.gestureHUDVerticalOffset == SettingsStore.minimumGestureHUDOffset)
@@ -562,7 +564,7 @@ struct SettingsStoreTests {
         #expect(store.gestureHUDHorizontalOffset == 120)
         #expect(store.gestureHUDVerticalOffset == -120)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.gestureHUDHorizontalOffset == 120)
         #expect(reloadedStore.gestureHUDVerticalOffset == -120)
     }
@@ -629,11 +631,11 @@ struct SettingsStoreTests {
     @Test
     func persistsGestureOnlyExitMaximizeActions() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.updateDockGestureAction(.exitFullScreenWindow, for: .pinchOut)
         store.updateTitleBarGestureAction(.exitFullScreen, for: .pinchOut)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.dockGestureAction(for: .pinchOut) == .exitFullScreenWindow)
         #expect(reloadedStore.titleBarGestureAction(for: .pinchOut) == .exitFullScreen)
@@ -642,13 +644,13 @@ struct SettingsStoreTests {
     @Test
     func persistsDockGestureDisplayMoveActions() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.experimentalDisplayMoveActionsEnabled = true
         store.updateDockGestureAction(.moveWindowToNextDisplay, for: .swipeUp)
         store.updateDockGestureAction(.moveWindowToPreviousDisplay, for: .swipeDown)
         store.updateTitleBarGestureAction(.moveToNextDisplay, for: .swipeRight)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.dockGestureAction(for: .swipeUp) == .moveWindowToNextDisplay)
         #expect(reloadedStore.dockGestureAction(for: .swipeDown) == .moveWindowToPreviousDisplay)
@@ -723,7 +725,7 @@ struct SettingsStoreTests {
         defaults.set(legacyDockData, forKey: "settings.dockGestureBindings")
         defaults.set(legacyTitleBarData, forKey: "settings.titleBarGestureBindings")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.dockGestureAction(for: .swipeLeft) == .closeWindow)
         #expect(store.dockGestureIsEnabled(for: .swipeLeft))
@@ -738,7 +740,7 @@ struct SettingsStoreTests {
         defaults.set(Data("{".utf8), forKey: "settings.dockGestureBindings")
         defaults.set(Data("{".utf8), forKey: "settings.titleBarGestureBindings")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(store.hotKeyBindings == HotKeyBindings.defaults)
         #expect(store.dockGestureBindings == DockGestureBindings.defaults)
@@ -760,13 +762,13 @@ struct SettingsStoreTests {
     @Test
     func resetPersistedConfigurationPreservesExperimentalBrowserTabCloseOptIn() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.experimentalBrowserTabCloseEnabled = true
         store.experimentalDisplayMoveActionsEnabled = true
         store.smartBrowserTabCloseEnabled = true
 
         SettingsStore.resetPersistedConfiguration(in: defaults)
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(reloadedStore.experimentalBrowserTabCloseEnabled)
         #expect(reloadedStore.experimentalDisplayMoveActionsEnabled)
@@ -812,7 +814,7 @@ struct SettingsStoreTests {
         defaults.set(1.25, forKey: "settings.swipeSensitivity")
         defaults.set(1.5, forKey: "settings.pinchSensitivity")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(store.reverseCancelSensitivity == 0)
         #expect(store.swipeSensitivity == 1)
         #expect(store.pinchSensitivity == 1)
@@ -825,7 +827,7 @@ struct SettingsStoreTests {
         #expect(store.swipeSensitivity == 0)
         #expect(store.pinchSensitivity == 0.35)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.reverseCancelSensitivity == 1)
         #expect(reloadedStore.swipeSensitivity == 0)
         #expect(reloadedStore.pinchSensitivity == 0.35)
@@ -839,13 +841,13 @@ struct SettingsStoreTests {
             forKey: "settings.titleBarTriggerHeight"
         )
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(store.titleBarTriggerHeight == SettingsStore.maximumTitleBarTriggerHeight)
 
         store.titleBarTriggerHeight = SettingsStore.minimumTitleBarTriggerHeight - 10
         #expect(store.titleBarTriggerHeight == SettingsStore.minimumTitleBarTriggerHeight)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.titleBarTriggerHeight == SettingsStore.minimumTitleBarTriggerHeight)
     }
 
@@ -857,13 +859,13 @@ struct SettingsStoreTests {
             forKey: "settings.titleBarCornerDragHoldDuration"
         )
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(store.titleBarCornerDragHoldDuration == SettingsStore.minimumTitleBarCornerDragHoldDuration)
 
         store.titleBarCornerDragHoldDuration = SettingsStore.maximumTitleBarCornerDragHoldDuration + 1
         #expect(store.titleBarCornerDragHoldDuration == SettingsStore.maximumTitleBarCornerDragHoldDuration)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.titleBarCornerDragHoldDuration == SettingsStore.maximumTitleBarCornerDragHoldDuration)
     }
 
@@ -879,12 +881,12 @@ struct SettingsStoreTests {
     func dockingAnimationDurationSelectsNearestPresetWhenLoadedOrAssigned(input: Double, expected: Double) {
         let defaults = makeUserDefaults()
         defaults.set(input, forKey: "settings.dockingAnimationDurationMilliseconds")
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(store.dockingAnimationDurationMilliseconds == expected)
         store.dockingAnimationDurationMilliseconds = 400
         store.dockingAnimationDurationMilliseconds = input
         #expect(store.dockingAnimationDurationMilliseconds == expected)
-        #expect(SettingsStore(userDefaults: defaults).dockingAnimationDurationMilliseconds == expected)
+        #expect(SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false).dockingAnimationDurationMilliseconds == expected)
     }
 
     @Test
@@ -893,7 +895,7 @@ struct SettingsStoreTests {
         let recorder = await recordSettingsChanges(from: store) {
             store.dockingAnimationDurationMilliseconds = 120
         }
-        #expect(recorder.count == 1)
+        #expect(recorder.count == 0)
         #expect(recorder.categories.isEmpty)
     }
 
@@ -905,13 +907,13 @@ struct SettingsStoreTests {
             forKey: "settings.dangerGestureConfirmationDuration"
         )
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(store.dangerGestureConfirmationDuration == SettingsStore.minimumDangerGestureConfirmationDuration)
 
         store.dangerGestureConfirmationDuration = SettingsStore.maximumDangerGestureConfirmationDuration + 1
         #expect(store.dangerGestureConfirmationDuration == SettingsStore.maximumDangerGestureConfirmationDuration)
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.dangerGestureConfirmationDuration == SettingsStore.maximumDangerGestureConfirmationDuration)
     }
 
@@ -950,7 +952,7 @@ struct SettingsStoreTests {
     @Test
     func browserTabCloseDependentOptionsRequireExperimentalMode() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.smartBrowserTabCloseEnabled = true
 
         #expect(!store.smartBrowserTabCloseEnabled)
@@ -960,7 +962,7 @@ struct SettingsStoreTests {
     @Test
     func disablingExperimentalBrowserTabCloseClearsTabCloseGestureActions() {
         let defaults = makeUserDefaults()
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         store.experimentalBrowserTabCloseEnabled = true
         store.updateDockGestureAction(.closeTab, for: .swipeUp)
         store.updateDockGestureEnabled(false, for: .swipeUp)
@@ -974,7 +976,7 @@ struct SettingsStoreTests {
         #expect(store.titleBarGestureAction(for: .pinchOut) == .toggleFullScreen)
         #expect(!store.titleBarGestureIsEnabled(for: .pinchOut))
 
-        let reloadedStore = SettingsStore(userDefaults: defaults)
+        let reloadedStore = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
         #expect(reloadedStore.dockGestureAction(for: .swipeUp) == .restoreWindow)
         #expect(reloadedStore.titleBarGestureAction(for: .pinchOut) == .toggleFullScreen)
     }
@@ -1010,7 +1012,7 @@ struct SettingsStoreTests {
         defaults.set(false, forKey: "settings.experimentalBrowserTabCloseEnabled")
         defaults.set(true, forKey: "settings.smartBrowserTabCloseEnabled")
 
-        let store = SettingsStore(userDefaults: defaults)
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
 
         #expect(!store.smartBrowserTabCloseEnabled)
         #expect(store.dockGestureAction(for: .swipeUp) == .restoreWindow)
@@ -1048,15 +1050,121 @@ struct SettingsStoreTests {
         #expect(recorder.categories.isSuperset(of: [.hotKeys, .gestureMonitoring]))
     }
 
+    @Test
+    func resetPersistedConfigurationClearsLegacyDangerConfirmationKeys() {
+        let defaults = makeUserDefaults()
+        defaults.set(true, forKey: "settings.closeAndQuitConfirmationEnabled")
+        defaults.set("pinchIn", forKey: "settings.dangerGestureConfirmationGesture")
+
+        SettingsStore.resetPersistedConfiguration(in: defaults)
+
+        #expect(defaults.object(forKey: "settings.closeAndQuitConfirmationEnabled") == nil)
+        #expect(defaults.object(forKey: "settings.dangerGestureConfirmationGesture") == nil)
+    }
+
+    @Test
+    func outOfRangeValueAtClampedBoundaryClampsInMemoryWithoutSpuriousNotification() async {
+        let store = makeSettingsStore()
+        store.swipeSensitivity = 0.0
+        await yieldForPendingMainActorWork()
+        let clampedMinimum = store.swipeSensitivity
+
+        let sameBoundaryRecorder = await recordSettingsChanges(from: store) {
+            store.swipeSensitivity = clampedMinimum - 10.0
+        }
+        #expect(store.swipeSensitivity == clampedMinimum)
+        #expect(sameBoundaryRecorder.count == 0)
+
+        let crossBoundaryRecorder = await recordSettingsChanges(from: store) {
+            store.swipeSensitivity = 100.0
+        }
+        let clampedMaximum = store.swipeSensitivity
+        #expect(clampedMaximum > clampedMinimum)
+        #expect(clampedMaximum < 100.0)
+        #expect(crossBoundaryRecorder.count == 1)
+    }
+
+    @Test
+    func lossyBindingDecodingPreservesValidEntriesAlongsideInvalidEntry() throws {
+        let defaults = makeUserDefaults()
+        let validBinding = DockGestureBinding(gesture: .swipeUp, isEnabled: false, action: .restoreWindow)
+        let validJSON = try JSONEncoder().encode(validBinding)
+        let validObject = try JSONSerialization.jsonObject(with: validJSON)
+        let corruptedArray: [Any] = [
+            validObject,
+            ["gesture": "unknownFutureGesture", "action": 9999],
+        ]
+        defaults.set(
+            try JSONSerialization.data(withJSONObject: corruptedArray),
+            forKey: "settings.dockGestureBindings"
+        )
+
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
+        #expect(store.dockGestureBindings.contains(validBinding))
+    }
+
+    @Test
+    func nonFiniteNumericSettingsClampToDefaults() {
+        let store = makeSettingsStore()
+        store.titleBarTriggerHeight = .nan
+        store.titleBarCornerDragHoldDuration = .nan
+        store.dangerGestureConfirmationDuration = .nan
+
+        #expect(store.titleBarTriggerHeight.isFinite)
+        #expect(store.titleBarTriggerHeight == SettingsStore.defaultTitleBarTriggerHeight)
+        #expect(store.titleBarCornerDragHoldDuration.isFinite)
+        #expect(store.titleBarCornerDragHoldDuration == SettingsStore.defaultTitleBarCornerDragHoldDuration)
+        #expect(store.dangerGestureConfirmationDuration.isFinite)
+        #expect(store.dangerGestureConfirmationDuration == SettingsStore.defaultDangerGestureConfirmationDuration)
+    }
+
+    @Test
+    func gestureExcludedApplicationDecodesEmptyBundleIdentifierAsNil() throws {
+        let json = """
+        {
+          "bundleURL": "file:///Applications/Example.app",
+          "bundleIdentifier": "   ",
+          "displayName": "Example"
+        }
+        """
+        let decoded = try JSONDecoder().decode(GestureExcludedApplication.self, from: Data(json.utf8))
+        #expect(decoded.bundleIdentifier == nil)
+        #expect(decoded.id == "/Applications/Example.app")
+    }
+
+    @Test
+    func fullyInvalidPersistedArrayIsRemovedFromUserDefaults() throws {
+        let defaults = makeUserDefaults()
+        let key = "settings.dockGestureBindings"
+        let allInvalid = try JSONSerialization.data(withJSONObject: [["gesture": "bogus", "action": 9999]])
+        defaults.set(allInvalid, forKey: key)
+
+        let store = SettingsStore(userDefaults: defaults, syncsGlobalLocalization: false)
+        #expect(!store.dockGestureBindings.isEmpty)
+        #expect(defaults.object(forKey: key) == nil)
+    }
+
+    @Test
+    func rejectedSmartBrowserTabCloseEnableEmitsNoNotification() async {
+        let store = makeSettingsStore()
+        #expect(!store.experimentalBrowserTabCloseEnabled)
+        #expect(!store.smartBrowserTabCloseEnabled)
+
+        let recorder = await recordSettingsChanges(from: store) {
+            store.smartBrowserTabCloseEnabled = true
+        }
+        #expect(!store.smartBrowserTabCloseEnabled)
+        #expect(recorder.count == 0)
+    }
+
+    private let defaultsPool = ScopedUserDefaultsPool()
+
     private func makeUserDefaults() -> UserDefaults {
-        let suiteName = "Swooshy.SettingsStoreTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        defaultsPool.make(prefix: "Swooshy.SettingsStoreTests")
     }
 
     private func makeSettingsStore() -> SettingsStore {
-        SettingsStore(userDefaults: makeUserDefaults())
+        SettingsStore(userDefaults: makeUserDefaults(), syncsGlobalLocalization: false)
     }
 
     private func makeAppIdentity(

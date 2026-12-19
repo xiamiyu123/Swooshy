@@ -95,6 +95,7 @@ struct SensitivitySlider: View {
                     .frame(width: 28, alignment: .trailing)
 
                 Slider(value: $value, in: 0...1, step: 0.05)
+                    .accessibilityLabel(label)
 
                 Text(highLabel)
                     .font(.caption)
@@ -127,6 +128,7 @@ struct PixelSlider: View {
             }
 
             Slider(value: $value, in: range, step: step)
+                .accessibilityLabel(label)
         }
         .padding(.vertical, 4)
     }
@@ -153,6 +155,7 @@ struct PointOffsetSlider: View {
             }
 
             Slider(value: $value, in: range, step: step)
+                .accessibilityLabel(label)
         }
         .padding(.vertical, 4)
     }
@@ -179,6 +182,7 @@ struct DurationSlider: View {
             }
 
             Slider(value: $value, in: range, step: step)
+                .accessibilityLabel(label)
         }
         .padding(.vertical, 4)
     }
@@ -221,7 +225,6 @@ struct CompactInteractionStyleCard: View {
 
                     Text(description)
                         .font(.system(size: 11))
-                        .lineLimit(2)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -232,5 +235,6 @@ struct CompactInteractionStyleCard: View {
             .selectableCardBackground(isSelected: isSelected, cornerRadius: 12)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

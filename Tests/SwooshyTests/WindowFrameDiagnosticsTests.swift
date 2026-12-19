@@ -24,6 +24,63 @@ struct WindowFrameDiagnosticsTests {
         #expect(window.frame == frame)
         info[kCGWindowLayer as String] = NSNumber(value: 1)
         #expect(Diagnostics.Window(info: info) == nil)
+        let floatingWindow = try #require(Diagnostics.Window(info: info, requireNormalLayer: false))
+        #expect(floatingWindow.id == 10)
+        #expect(floatingWindow.frame == frame)
+    }
+
+    @Test
+    func acceptsNormalAndFloatingLayersWithinStandardMaxLayer() throws {
+        let maxLayer = Diagnostics.Window.standardWindowMaxLayer
+        var info: [String: Any] = [
+            kCGWindowNumber as String: NSNumber(value: 20),
+            kCGWindowOwnerPID as String: NSNumber(value: 42),
+            kCGWindowLayer as String: NSNumber(value: 0),
+            kCGWindowName as String: "Floating",
+            kCGWindowBounds as String: frame.dictionaryRepresentation,
+        ]
+        #expect(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: maxLayer) != nil)
+        info[kCGWindowLayer as String] = NSNumber(value: 3)
+        let floating = try #require(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: maxLayer))
+        #expect(floating.id == 20)
+        #expect(floating.frame == frame)
+        info[kCGWindowLayer as String] = NSNumber(value: -1)
+        #expect(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: maxLayer) == nil)
+        info[kCGWindowLayer as String] = NSNumber(value: 20)
+        #expect(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: maxLayer) == nil)
+        info[kCGWindowLayer as String] = NSNumber(value: 25)
+        #expect(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: maxLayer) == nil)
+    }
+
+    @Test
+    func logsPreWriteCGForFloatingWindow() throws {
+        let info: [String: Any] = [
+            kCGWindowNumber as String: NSNumber(value: 474),
+            kCGWindowOwnerPID as String: NSNumber(value: getpid()),
+            kCGWindowLayer as String: NSNumber(value: 3),
+            kCGWindowName as String: "Floating",
+            kCGWindowBounds as String: frame.dictionaryRepresentation,
+        ]
+        let floating = try #require(Diagnostics.Window(info: info, requireNormalLayer: false, maxLayer: Diagnostics.Window.standardWindowMaxLayer))
+        var logs: [String] = []
+        let diagnostics = Diagnostics(
+            isEnabled: { true },
+            loadWindows: { [floating] },
+            log: { logs.append($0) }
+        )
+        let appElement = AXUIElementCreateApplication(getpid())
+        let binding = WindowFrameSnapshot.Binding(
+            ownerPID: getpid(),
+            match: .init(windowID: 474, method: "AXWindowID")
+        )
+        let target = diagnostics.target(
+            for: appElement,
+            preWriteFrame: frame,
+            context: "floating-test",
+            binding: binding
+        )
+        #expect(target?.match.windowID == 474)
+        #expect(logs.contains { $0.contains("preWriteCG=\(NSStringFromRect(frame))") })
     }
 
     @Test

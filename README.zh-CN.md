@@ -130,6 +130,7 @@ Swooshy 通过**直觉化的双指手势**来管理窗口。所有手势都建�
 运行条件：
 
 - macOS 14 或更高版本
+- 预编译 Homebrew 与 Release 安装包仅支持 Apple Silicon（`arm64`），Intel Mac 可从源码构建
 - 已授予辅助功能权限
 - 如果通过 Homebrew 或 Release 安装，首次打开可能触发 Apple 安全警告，请先阅读 [遇到 Apple 安全警告时](#apple-security-warning)
 - 本项目为开源软件，不会危害到您的电脑

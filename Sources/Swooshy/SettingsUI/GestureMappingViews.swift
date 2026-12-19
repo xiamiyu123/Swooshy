@@ -197,45 +197,106 @@ struct GestureHUDPreviewCard: View {
 
 @MainActor
 struct GestureHUDPreviewSnapshot: View {
+    private struct SnapshotKey: Equatable {
+        let model: GestureHUDRenderModel
+        let isDark: Bool
+        let scale: CGFloat
+    }
+
     let model: GestureHUDRenderModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @State private var snapshot: NSImage?
+
+    private var snapshotKey: SnapshotKey {
+        SnapshotKey(
+            model: model,
+            isDark: colorScheme == .dark,
+            scale: max(1, displayScale)
+        )
+    }
 
     var body: some View {
         Group {
             if let snapshot {
                 Image(nsImage: snapshot)
+                    .accessibilityHidden(true)
             } else {
                 Color.clear
             }
         }
-        .task(id: model) {
-            snapshot = Self.cachedSnapshot(for: model)
+        .task(id: snapshotKey) {
+            snapshot = Self.cachedSnapshot(
+                for: snapshotKey.model,
+                isDark: snapshotKey.isDark,
+                scale: snapshotKey.scale
+            )
         }
     }
 
-    private static func cachedSnapshot(for model: GestureHUDRenderModel) -> NSImage? {
-        if let snapshot = GestureHUDPreviewSnapshotCache.shared.snapshot(for: model) {
+    private static func cachedSnapshot(
+        for model: GestureHUDRenderModel,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> NSImage? {
+        if let snapshot = GestureHUDPreviewSnapshotCache.shared.snapshot(
+            for: model,
+            isDark: isDark,
+            scale: scale
+        ) {
             return snapshot
         }
 
-        let snapshot = makeSnapshot(for: model)
+        let snapshot = makeSnapshot(for: model, isDark: isDark, scale: scale)
         if let snapshot {
-            GestureHUDPreviewSnapshotCache.shared.store(snapshot, for: model)
+            GestureHUDPreviewSnapshotCache.shared.store(
+                snapshot,
+                for: model,
+                isDark: isDark,
+                scale: scale
+            )
         }
         return snapshot
     }
 
-    private static func makeSnapshot(for model: GestureHUDRenderModel) -> NSImage? {
+    private static func makeSnapshot(
+        for model: GestureHUDRenderModel,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> NSImage? {
         let size = GestureHUDRenderView.panelSize(for: model.style)
-        let renderView = GestureHUDRenderView(frame: NSRect(origin: .zero, size: size))
-        renderView.render(model: model)
-        renderView.layoutSubtreeIfNeeded()
-
-        guard let bitmap = renderView.bitmapImageRepForCachingDisplay(in: renderView.bounds) else {
+        let pixelsWide = max(1, Int((size.width * scale).rounded()))
+        let pixelsHigh = max(1, Int((size.height * scale).rounded()))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelsWide,
+            pixelsHigh: pixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
             return nil
         }
+        bitmap.size = size
 
-        renderView.cacheDisplay(in: renderView.bounds, to: bitmap)
+        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let render = {
+            let renderView = GestureHUDRenderView(frame: NSRect(origin: .zero, size: size))
+            renderView.appearance = appearance
+            renderView.render(model: model)
+            renderView.layoutSubtreeIfNeeded()
+            renderView.cacheDisplay(in: renderView.bounds, to: bitmap)
+        }
+
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(render)
+        } else {
+            render()
+        }
 
         let image = NSImage(size: size)
         image.addRepresentation(bitmap)
@@ -251,16 +312,30 @@ final class GestureHUDPreviewSnapshotCache {
 
     private init() {}
 
-    func snapshot(for model: GestureHUDRenderModel) -> NSImage? {
-        cache.object(forKey: cacheKey(for: model) as NSString)
+    func snapshot(
+        for model: GestureHUDRenderModel,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> NSImage? {
+        cache.object(forKey: cacheKey(for: model, isDark: isDark, scale: scale) as NSString)
     }
 
-    func store(_ image: NSImage, for model: GestureHUDRenderModel) {
-        cache.setObject(image, forKey: cacheKey(for: model) as NSString)
+    func store(
+        _ image: NSImage,
+        for model: GestureHUDRenderModel,
+        isDark: Bool,
+        scale: CGFloat
+    ) {
+        cache.setObject(image, forKey: cacheKey(for: model, isDark: isDark, scale: scale) as NSString)
     }
 
-    private func cacheKey(for model: GestureHUDRenderModel) -> String {
-        "\(model.style.storageValue)|\(String(describing: model.glyph))|\(model.gestureTitle)|\(model.actionTitle)"
+    private func cacheKey(
+        for model: GestureHUDRenderModel,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> String {
+        let appearanceKey = isDark ? "dark" : "light"
+        return "\(model.style.storageValue)|\(appearanceKey)|\(scale)|\(String(describing: model.glyph))|\(model.gestureTitle)|\(model.actionTitle)"
     }
 }
 
@@ -308,7 +383,7 @@ struct DangerGestureConfirmationDisabledHint: View {
 
 enum GestureMappingColumnLayout {
     static let actionWidth: CGFloat = 220
-    static let confirmationWidth: CGFloat = 28
+    static let confirmationWidth: CGFloat = 52
     static let columnSpacing: CGFloat = 12
 }
 
@@ -376,12 +451,14 @@ struct GestureActionRow<Action: Hashable>: View {
             }
             .pickerStyle(.menu)
             .labelsHidden()
+            .accessibilityLabel(row.title)
             .disabled(!isSectionEnabled || !row.isEnabled)
         } confirmation: {
             if let confirmationBinding {
                 DangerGestureConfirmationButton(
                     isOn: confirmationBinding,
-                    help: confirmationHelp ?? ""
+                    help: confirmationHelp ?? "",
+                    accessibilityLabel: "\(row.title), \(confirmationHelp ?? "")"
                 )
                 .disabled(!isSectionEnabled || !row.isEnabled)
             }
@@ -394,6 +471,7 @@ struct GestureActionRow<Action: Hashable>: View {
 struct DangerGestureConfirmationButton: View {
     @Binding var isOn: Bool
     let help: String
+    var accessibilityLabel: String? = nil
 
     var body: some View {
         Button {
@@ -408,6 +486,7 @@ struct DangerGestureConfirmationButton: View {
         }
         .buttonStyle(.borderless)
         .help(help)
-        .accessibilityLabel(help)
+        .accessibilityLabel(accessibilityLabel ?? help)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }

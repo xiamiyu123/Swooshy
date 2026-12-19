@@ -70,7 +70,7 @@ final class HIDMultitouchDeviceObserver: MultitouchDeviceObserving {
     // are @MainActor, and the manager was scheduled onto the main run loop), so
     // the unchecked conformance is safe: access is effectively serialized.
     private var managerBox = HIDManagerBox()
-    private let callbackContext = HIDObserverCallbackContext()
+    private var callbackContext: HIDObserverCallbackContext?
 
     private var manager: IOHIDManager? {
         get { managerBox.value }
@@ -84,7 +84,7 @@ final class HIDMultitouchDeviceObserver: MultitouchDeviceObserving {
         // instance is somehow released without that explicit stop.
         guard let manager = managerBox.value else { return }
         let callbackContext = callbackContext
-        callbackContext.invalidate()
+        callbackContext?.invalidate()
 
         if Thread.isMainThread {
             Self.tearDownManager(manager)
@@ -103,10 +103,12 @@ final class HIDMultitouchDeviceObserver: MultitouchDeviceObserving {
     // nonisolated so it is callable from `deinit` (which is not main-actor
     // isolated). It touches only the C IOKit handle, no instance state.
     private nonisolated static func tearDownManager(_ manager: IOHIDManager) {
+        IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
         IOHIDManagerUnscheduleFromRunLoop(
             manager,
             CFRunLoopGetMain(),
-            CFRunLoopMode.defaultMode.rawValue
+            CFRunLoopMode.commonModes.rawValue
         )
         IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     }
@@ -122,23 +124,28 @@ final class HIDMultitouchDeviceObserver: MultitouchDeviceObserving {
         )
         IOHIDManagerSetDeviceMatchingMultiple(manager, Self.matchingDictionaries as CFArray)
 
-        callbackContext.activate(observer: self)
-        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(callbackContext).toOpaque())
+        let freshContext = HIDObserverCallbackContext()
+        freshContext.activate(observer: self)
+        self.callbackContext = freshContext
+        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(freshContext).toOpaque())
         IOHIDManagerRegisterDeviceMatchingCallback(manager, Self.deviceConfigurationChanged, context)
         IOHIDManagerRegisterDeviceRemovalCallback(manager, Self.deviceConfigurationChanged, context)
         IOHIDManagerScheduleWithRunLoop(
             manager,
             CFRunLoopGetMain(),
-            CFRunLoopMode.defaultMode.rawValue
+            CFRunLoopMode.commonModes.rawValue
         )
 
         let status = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
         guard status == kIOReturnSuccess else {
-            callbackContext.invalidate()
+            freshContext.invalidate()
+            self.callbackContext = nil
+            IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
+            IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
             IOHIDManagerUnscheduleFromRunLoop(
                 manager,
                 CFRunLoopGetMain(),
-                CFRunLoopMode.defaultMode.rawValue
+                CFRunLoopMode.commonModes.rawValue
             )
             DebugLog.error(DebugLog.dock, "Failed to observe multitouch HID devices; status \(status)")
             return
@@ -153,7 +160,8 @@ final class HIDMultitouchDeviceObserver: MultitouchDeviceObserving {
             return
         }
 
-        callbackContext.invalidate()
+        callbackContext?.invalidate()
+        callbackContext = nil
         Self.tearDownManager(manager)
         self.manager = nil
         DebugLog.info(DebugLog.dock, "Stopped observing multitouch HID device changes")

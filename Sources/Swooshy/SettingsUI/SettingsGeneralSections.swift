@@ -2,7 +2,7 @@ import SwiftUI
 
 struct GeneralSettingsSection: View {
     @Bindable var settingsStore: SettingsStore
-    @Binding var launchAtLoginController: LaunchAtLoginController
+    let launchAtLoginController: LaunchAtLoginController
     let languageOptions: [SettingsPickerOption<AppLanguage>]
     let statusItemIconOptions: [SettingsPickerOption<StatusItemIcon>]
 

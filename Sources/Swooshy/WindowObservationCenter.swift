@@ -5,6 +5,7 @@ import Foundation
 
 struct AXNotificationRegistrationResult {
     private(set) var needsRetry = false
+    private(set) var hadErrors = false
     private var errorsToLog: [AXError] = []
 
     mutating func record(_ error: AXError) {
@@ -14,6 +15,7 @@ struct AXNotificationRegistrationResult {
         case .cannotComplete:
             needsRetry = true
         default:
+            hadErrors = true
             errorsToLog.append(error)
         }
     }
@@ -51,6 +53,8 @@ final class WindowObservationCenter {
         let refcon: UnsafeMutableRawPointer
         var appNotificationRetryTask: Task<Void, Never>?
         var appNotificationRetryAttempts: Int
+        var hasRegisteredAppNotifications: Bool
+        var hasPermanentAppNotificationFailure: Bool
         var observedWindowTokens: Set<DockElementToken>
         var observedWindowsByToken: [DockElementToken: AXUIElement]
     }
@@ -78,6 +82,17 @@ final class WindowObservationCenter {
         self.maxAppNotificationRetryAttempts = maxAppNotificationRetryAttempts
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            assertionFailure("WindowObservationCenter deallocated off the main thread without shutdown()")
+            return
+        }
+
+        MainActor.assumeIsolated {
+            shutdown()
+        }
+    }
+
     static func appNotificationRetryDelayNanoseconds(base: UInt64, attempt: Int) -> UInt64 {
         // Cap the shift so a misconfigured attempt count cannot overflow.
         let cappedAttempt = min(max(attempt, 0), 6)
@@ -90,8 +105,15 @@ final class WindowObservationCenter {
         let applications = observedApplications.values
         observedApplications = [:]
         for application in applications {
-            releaseObserver(application)
+            releaseObserver(application, removeNotifications: false)
         }
+    }
+
+    func removeObserver(forProcessIdentifier processIdentifier: pid_t) {
+        guard let observedApplication = observedApplications.removeValue(forKey: processIdentifier) else {
+            return
+        }
+        releaseObserver(observedApplication)
     }
 
     func syncApplications(_ applications: [NSRunningApplication]) {
@@ -109,9 +131,30 @@ final class WindowObservationCenter {
             releaseObserver(observedApplication)
         }
 
-        for application in applications where observedApplications[application.processIdentifier] == nil {
+        for application in applications where !application.isTerminated && observedApplications[application.processIdentifier] == nil {
             addObserver(for: application)
         }
+    }
+
+    func retryRegistrationIfNeeded(for application: NSRunningApplication) {
+        guard !application.isTerminated else { return }
+        let processIdentifier = application.processIdentifier
+        guard var observedApplication = observedApplications[processIdentifier] else {
+            addObserver(for: application)
+            return
+        }
+
+        guard
+            !observedApplication.hasRegisteredAppNotifications,
+            !observedApplication.hasPermanentAppNotificationFailure,
+            observedApplication.appNotificationRetryTask == nil
+        else {
+            return
+        }
+
+        observedApplication.appNotificationRetryAttempts = 0
+        observedApplications[processIdentifier] = observedApplication
+        retryAppNotificationRegistration(for: processIdentifier)
     }
 
     func updateObservedWindows(
@@ -122,7 +165,18 @@ final class WindowObservationCenter {
             return
         }
 
-        let nextTokens = Set(windows.map(DockElementToken.init(element:)))
+        var nextTokens: Set<DockElementToken> = []
+        var uniqueWindowsByToken: [DockElementToken: AXUIElement] = [:]
+        var orderedUniqueTokens: [DockElementToken] = []
+        for window in windows {
+            let token = DockElementToken(element: window)
+            if uniqueWindowsByToken[token] == nil {
+                uniqueWindowsByToken[token] = window
+                orderedUniqueTokens.append(token)
+            }
+            nextTokens.insert(token)
+        }
+
         let staleTokens = observedApplication.observedWindowTokens.subtracting(nextTokens)
         for staleToken in staleTokens {
             if let window = observedApplication.observedWindowsByToken.removeValue(forKey: staleToken) {
@@ -132,23 +186,27 @@ final class WindowObservationCenter {
                     observer: observedApplication.observer
                 )
             }
+            observedApplication.observedWindowTokens.remove(staleToken)
         }
 
-        for window in windows {
-            let token = DockElementToken(element: window)
-            guard !observedApplication.observedWindowTokens.contains(token) else {
+        var confirmedWindowTokens = observedApplication.observedWindowTokens.intersection(nextTokens)
+        for token in orderedUniqueTokens {
+            guard !confirmedWindowTokens.contains(token), let window = uniqueWindowsByToken[token] else {
                 continue
             }
-            addNotifications(
+            let result = addNotifications(
                 windowNotificationNames,
                 to: window,
                 observer: observedApplication.observer,
                 refcon: observedApplication.refcon
             )
-            observedApplication.observedWindowsByToken[token] = window
+            if !result.needsRetry {
+                confirmedWindowTokens.insert(token)
+                observedApplication.observedWindowsByToken[token] = window
+            }
         }
 
-        observedApplication.observedWindowTokens = nextTokens
+        observedApplication.observedWindowTokens = confirmedWindowTokens
         observedApplications[processIdentifier] = observedApplication
     }
 
@@ -199,6 +257,8 @@ final class WindowObservationCenter {
             observer: observer,
             refcon: refcon
         )
+        let hasRegistered = !registrationResult.needsRetry && !registrationResult.hadErrors
+        let hasPermanentFailure = !registrationResult.needsRetry && registrationResult.hadErrors
 
         let runLoopSource = AXObserverGetRunLoopSource(observer)
         CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
@@ -208,6 +268,8 @@ final class WindowObservationCenter {
             refcon: refcon,
             appNotificationRetryTask: nil,
             appNotificationRetryAttempts: 0,
+            hasRegisteredAppNotifications: hasRegistered,
+            hasPermanentAppNotificationFailure: hasPermanentFailure,
             observedWindowTokens: [],
             observedWindowsByToken: [:]
         )
@@ -221,6 +283,9 @@ final class WindowObservationCenter {
         element: AXUIElement,
         notification: String
     ) {
+        guard observedApplications[processIdentifier] != nil else {
+            return
+        }
         if
             let actualProcessIdentifier = AXAttributeReader.processIdentifier(of: element),
             actualProcessIdentifier != processIdentifier,
@@ -233,9 +298,30 @@ final class WindowObservationCenter {
         onAccessibilityEvent?(processIdentifier, notification)
     }
 
-    private func releaseObserver(_ observedApplication: ObservedApplication) {
+    private func releaseObserver(
+        _ observedApplication: ObservedApplication,
+        removeNotifications shouldRemoveNotifications: Bool = true
+    ) {
         observedApplication.appNotificationRetryTask?.cancel()
+        let context = Unmanaged<ObserverContext>.fromOpaque(observedApplication.refcon).takeUnretainedValue()
+        context.center = nil
+        if shouldRemoveNotifications {
+            let appElement = AXAttributeReader.applicationElement(for: context.processIdentifier)
+            removeNotifications(
+                appNotificationNames,
+                from: appElement,
+                observer: observedApplication.observer
+            )
+            for window in observedApplication.observedWindowsByToken.values {
+                removeNotifications(
+                    windowNotificationNames,
+                    from: window,
+                    observer: observedApplication.observer
+                )
+            }
+        }
         let runLoopSource = AXObserverGetRunLoopSource(observedApplication.observer)
+        CFRunLoopSourceInvalidate(runLoopSource)
         CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         Unmanaged<ObserverContext>.fromOpaque(observedApplication.refcon).release()
     }
@@ -288,7 +374,7 @@ final class WindowObservationCenter {
     }
 
     private func retryAppNotificationRegistration(for processIdentifier: pid_t) {
-        guard let observedApplication = observedApplications[processIdentifier] else {
+        guard var observedApplication = observedApplications[processIdentifier] else {
             return
         }
 
@@ -300,7 +386,14 @@ final class WindowObservationCenter {
             refcon: observedApplication.refcon
         )
         if registrationResult.needsRetry {
+            observedApplication.hasRegisteredAppNotifications = false
+            observedApplication.hasPermanentAppNotificationFailure = false
+            observedApplications[processIdentifier] = observedApplication
             scheduleAppNotificationRetry(for: processIdentifier)
+        } else {
+            observedApplication.hasRegisteredAppNotifications = !registrationResult.hadErrors
+            observedApplication.hasPermanentAppNotificationFailure = registrationResult.hadErrors
+            observedApplications[processIdentifier] = observedApplication
         }
     }
 

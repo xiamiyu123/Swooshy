@@ -18,7 +18,7 @@ struct StatusMenuContentBuilderTests {
             (.windowAction(.leftHalf), "贴靠到左半屏"),
             (.windowAction(.cycleSameAppWindowsForward), "向前切换当前应用窗口"),
             (.windowAction(.cycleSameAppWindowsBackward), "向后切换当前应用窗口"),
-            (.windowAction(.toggleFullScreen), "最大化全屏"),
+            (.windowAction(.toggleFullScreen), "切换全屏"),
             (.settings, "设置…"),
             (.help, "使用说明"),
             (.quit, "退出 Swooshy"),

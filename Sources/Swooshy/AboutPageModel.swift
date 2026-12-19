@@ -41,12 +41,19 @@ struct AboutPageModel: Equatable, Sendable {
         self.attributionURL = Self.attributionURL
     }
 
-    static func versionText(shortVersion: String?, buildVersion: String?) -> String {
+    static func versionText(
+        shortVersion: String?,
+        buildVersion: String?,
+        preferredLanguages: [String]? = nil
+    ) -> String {
         let shortVersion = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
         let buildVersion = buildVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard let shortVersion, shortVersion.isEmpty == false else {
-            return "Development Build"
+            return L10n.string(
+                "about.version.development_build",
+                preferredLanguages: preferredLanguages
+            )
         }
 
         guard
@@ -128,6 +135,8 @@ enum AboutUpdateChecker {
 
         do {
             var request = URLRequest(url: AboutPageModel.latestReleaseAPIURL)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.timeoutInterval = 15
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Swooshy", forHTTPHeaderField: "User-Agent")
 
@@ -157,19 +166,32 @@ private struct GitHubRelease: Decodable {
 
 private struct ComparableVersion: Comparable {
     private let components: [Int]
+    private let prerelease: [Substring]
 
     init?(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let withoutPrefix = trimmed.dropFirst(trimmed.first?.lowercased() == "v" ? 1 : 0)
-        let core = withoutPrefix.split(separator: "-", maxSplits: 1).first ?? ""
-        let segments = core.split(separator: ".")
-        let components = segments.compactMap { Int($0) }
+        let withoutBuild = withoutPrefix.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        let parts = withoutBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = parts.first ?? ""
+        let segments = core.split(separator: ".", omittingEmptySubsequences: false)
+        let components = segments.compactMap { segment -> Int? in
+            guard Self.isASCIIDigits(segment), let number = Int(segment) else { return nil }
+            return number
+        }
 
-        guard components.isEmpty == false, components.count == segments.count else {
+        guard !components.isEmpty, components.count == segments.count else {
             return nil
         }
 
         self.components = components
+        if parts.count > 1 {
+            let prereleaseRaw = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard prereleaseRaw.allSatisfy({ !$0.isEmpty }) else { return nil }
+            self.prerelease = prereleaseRaw
+        } else {
+            self.prerelease = []
+        }
     }
 
     static func < (lhs: Self, rhs: Self) -> Bool {
@@ -182,6 +204,28 @@ private struct ComparableVersion: Comparable {
             }
         }
 
-        return false
+        if lhs.prerelease.isEmpty != rhs.prerelease.isEmpty {
+            return !lhs.prerelease.isEmpty
+        }
+
+        for index in 0 ..< min(lhs.prerelease.count, rhs.prerelease.count) {
+            let left = lhs.prerelease[index]
+            let right = rhs.prerelease[index]
+            if left == right { continue }
+            let leftNum = isASCIIDigits(left) ? Int(left) : nil
+            let rightNum = isASCIIDigits(right) ? Int(right) : nil
+            if let leftNum, let rightNum {
+                return leftNum < rightNum
+            }
+            if leftNum != nil { return true }
+            if rightNum != nil { return false }
+            return left < right
+        }
+
+        return lhs.prerelease.count < rhs.prerelease.count
+    }
+
+    private static func isASCIIDigits(_ value: Substring) -> Bool {
+        !value.isEmpty && value.allSatisfy { $0.isASCII && $0.isNumber }
     }
 }

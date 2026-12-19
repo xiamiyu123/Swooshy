@@ -9,8 +9,9 @@ struct SettingsView: View {
     let showGestureTriggerRegions: () -> Void
     let startGestureTargetCapture: () -> Void
     let cancelGestureTargetCapture: () -> Void
+    var onShortcutRecordingChanged: (Bool) -> Void = { _ in }
     @Bindable var navigationState: SettingsNavigationState
-    @State private var launchAtLoginController = LaunchAtLoginController()
+    let launchAtLoginController: LaunchAtLoginController
 
     var body: some View {
         NavigationSplitView {
@@ -29,12 +30,24 @@ struct SettingsView: View {
                 showGestureTriggerRegions: showGestureTriggerRegions,
                 startGestureTargetCapture: startGestureTargetCapture,
                 cancelGestureTargetCapture: cancelGestureTargetCapture,
-                launchAtLoginController: $launchAtLoginController
+                onShortcutRecordingChanged: onShortcutRecordingChanged,
+                launchAtLoginController: launchAtLoginController
             )
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 760, minHeight: 560)
         .onAppear {
+            launchAtLoginController.refresh(localize: settingsStore.localized)
+        }
+        .onChange(of: navigationState.selectedPage) { _, newPage in
+            if gestureTargetCaptureController.isCapturing && newPage != .gestures {
+                cancelGestureTargetCapture()
+            }
+        }
+        .onChange(of: settingsStore.languageOverride) { _, _ in
+            launchAtLoginController.refresh(localize: settingsStore.localized)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLoginController.refresh(localize: settingsStore.localized)
         }
     }
@@ -206,7 +219,8 @@ struct SettingsDetailPage: View {
     let showGestureTriggerRegions: () -> Void
     let startGestureTargetCapture: () -> Void
     let cancelGestureTargetCapture: () -> Void
-    @Binding var launchAtLoginController: LaunchAtLoginController
+    var onShortcutRecordingChanged: (Bool) -> Void = { _ in }
+    let launchAtLoginController: LaunchAtLoginController
 
     var body: some View {
         Group {
@@ -214,7 +228,7 @@ struct SettingsDetailPage: View {
             case .general:
                 GeneralSettingsPage(
                     settingsStore: settingsStore,
-                    launchAtLoginController: $launchAtLoginController
+                    launchAtLoginController: launchAtLoginController
                 )
             case .gestures:
                 GestureSettingsPage(
@@ -237,7 +251,8 @@ struct SettingsDetailPage: View {
             case .shortcuts:
                 HotKeysSettingsPage(
                     settingsStore: settingsStore,
-                    hotKeyRegistrationStatusStore: hotKeyRegistrationStatusStore
+                    hotKeyRegistrationStatusStore: hotKeyRegistrationStatusStore,
+                    onShortcutRecordingChanged: onShortcutRecordingChanged
                 )
             case .advanced:
                 AdvancedSettingsPage(settingsStore: settingsStore)

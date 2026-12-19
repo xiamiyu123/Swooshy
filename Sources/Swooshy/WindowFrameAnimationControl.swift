@@ -6,6 +6,7 @@ final class WindowFrameAnimationControl {
     private struct State {
         var users = 1
         let restoreEnhancedUI: Bool
+        let suppressed: Bool
     }
 
     private static let attribute = "AXEnhancedUserInterface" as CFString
@@ -28,22 +29,31 @@ final class WindowFrameAnimationControl {
         self.writeEnabled = writeEnabled
     }
 
-    func begin(for pid: pid_t) throws {
+    @discardableResult
+    func begin(for pid: pid_t) -> Bool {
         if var state = states[pid] {
             state.users += 1
             states[pid] = state
-            return
+            return state.suppressed
         }
         let enabled = readEnabled(pid)
+        var restoreEnhancedUI = false
+        var suppressed = true
         if enabled == true {
             let error = writeEnabled(pid, false)
-            guard error == .success else {
-                DebugLog.error(DebugLog.windows, "Cannot suspend native AX animation: pid=\(pid), error=\(error.rawValue)")
-                throw WindowManagerError.unableToSetFrame
+            if error == .success {
+                restoreEnhancedUI = true
+            } else {
+                suppressed = false
+                DebugLog.error(
+                    DebugLog.windows,
+                    "Cannot suspend native AX animation: pid=\(pid), error=\(error.rawValue); skipping intermediate animation frames"
+                )
             }
         }
-        states[pid] = State(restoreEnhancedUI: enabled == true)
-        DebugLog.debug(DebugLog.windows, "Joint transition scope: pid=\(pid), enhancedUI=\(enabled.map(String.init) ?? "unknown")")
+        states[pid] = State(restoreEnhancedUI: restoreEnhancedUI, suppressed: suppressed)
+        DebugLog.debug(DebugLog.windows, "Joint transition scope: pid=\(pid), enhancedUI=\(enabled.map(String.init) ?? "unknown"), suppressed=\(suppressed)")
+        return suppressed
     }
 
     func end(for pid: pid_t) {

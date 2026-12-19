@@ -146,6 +146,7 @@ the menu bar app.
 Requirements:
 
 - macOS 14 or later
+- Apple Silicon (`arm64`) for prebuilt Homebrew and Release downloads (Intel Macs can build from source)
 - Accessibility permission granted to Swooshy
 - If you install through Homebrew or Releases, the first launch may trigger an
   Apple security warning. See [Apple security warning](#apple-security-warning)

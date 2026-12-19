@@ -259,6 +259,82 @@ struct BrowserTabProbeTests {
         )
     }
 
+    @Test
+    func containsTabPrunesPageContentSubtrees() {
+        let hiddenTab = HitNode(
+            role: "AXTab",
+            frame: CGRect(x: 100, y: 200, width: 120, height: 32)
+        )
+        let webArea = HitNode(
+            role: "AXWebArea",
+            frame: CGRect(x: 0, y: 80, width: 1_000, height: 700),
+            children: [hiddenTab]
+        )
+        let tabPanel = HitNode(
+            role: "AXGroup",
+            subrole: "AXTabPanel",
+            frame: CGRect(x: 0, y: 80, width: 1_000, height: 700),
+            children: [hiddenTab]
+        )
+        let landmark = HitNode(
+            role: "AXGroup",
+            subrole: "AXLandmarkMain",
+            frame: CGRect(x: 0, y: 80, width: 1_000, height: 700),
+            children: [hiddenTab]
+        )
+        let window = HitNode(
+            role: "AXWindow",
+            frame: CGRect(x: 0, y: 0, width: 1_000, height: 800),
+            children: [webArea, tabPanel, landmark]
+        )
+
+        var descendedRoles: [String] = []
+        let matched = BrowserTabProbe.containsTab(
+            at: CGPoint(x: 120, y: 210),
+            in: window,
+            hostFamily: .generic,
+            frame: { $0.frame },
+            role: { $0.role },
+            subrole: { $0.subrole },
+            children: { node in
+                descendedRoles.append(node.subrole.isEmpty ? node.role : "\(node.role)/\(node.subrole)")
+                return node.children
+            }
+        )
+
+        #expect(!matched)
+        #expect(descendedRoles == ["AXWindow"])
+    }
+
+    @Test
+    func containsTabRejectsMatchedTabWithMissingOrNonContainingFrame() {
+        let framelessTab = HitNode(
+            role: "AXTab",
+            frame: nil
+        )
+        let remoteTab = HitNode(
+            role: "AXTab",
+            frame: CGRect(x: 500, y: 30, width: 120, height: 32)
+        )
+        let window = HitNode(
+            role: "AXWindow",
+            frame: CGRect(x: 0, y: 0, width: 1_000, height: 800),
+            children: [framelessTab, remoteTab]
+        )
+
+        #expect(
+            !BrowserTabProbe.containsTab(
+                at: CGPoint(x: 100, y: 50),
+                in: window,
+                hostFamily: .generic,
+                frame: { $0.frame },
+                role: { $0.role },
+                subrole: { $0.subrole },
+                children: { $0.children }
+            )
+        )
+    }
+
     private func tabButton() -> BrowserTabProbe.TabAncestryNode {
         node(
             role: "AXRadioButton",

@@ -144,6 +144,21 @@ final class GestureTriggerRegionOverlayController {
         hidePanels(orderOutAfterFade: true, expectedGeneration: hideGeneration)
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            dismissTask?.cancel()
+            dismissTask = nil
+            for active in activePanels {
+                active.panel.orderOut(nil)
+            }
+            activePanels.removeAll()
+        }
+    }
+
     private func showEmptyHint(localized: (String) -> String) {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else {
             return

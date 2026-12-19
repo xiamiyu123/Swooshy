@@ -63,12 +63,22 @@ enum BrowserTabProbe {
             return false
         }
 
-        let geometry = ScreenGeometry(screenFrames: NSScreen.screens.map(\.frame))
-        if axElementIsTab(
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            return false
+        }
+        let geometry = ScreenGeometry(screenFrames: screens.map(\.frame))
+        let initialAXPoint = geometry.axPoint(fromAppKitPoint: appKitPoint)
+        var inspectedElements: [(element: AXUIElement, role: String)] = []
+        let initialResult = inspectAXElementForTab(
             at: appKitPoint,
-            axPoint: geometry.axPoint(fromAppKitPoint: appKitPoint),
-            hostFamily: hostSupport.family
-        ) {
+            axPoint: initialAXPoint,
+            processIdentifier: processIdentifier,
+            hostFamily: hostSupport.family,
+            inspectedElements: &inspectedElements,
+            allowSubtreeFallback: true
+        )
+        if initialResult.isTab {
             DebugLog.debug(
                 DebugLog.dock,
                 "BrowserTabProbe result pid=\(processIdentifier) host=\(hostSupport.description) point=\(NSStringFromPoint(appKitPoint)) => tab"
@@ -76,19 +86,31 @@ enum BrowserTabProbe {
             return true
         }
 
+        if initialResult.skipProximity {
+            DebugLog.debug(
+                DebugLog.dock,
+                "BrowserTabProbe result pid=\(processIdentifier) host=\(hostSupport.description) point=\(NSStringFromPoint(appKitPoint)) => not-tab (skipped proximity)"
+            )
+            return false
+        }
+
         // AX frames can be slightly smaller than visual tab bounds (padding,
-        // rounded corners). Retry with small offsets around the original point.
+        // rounded corners). Retry with small offsets around the original point,
+        // without re-running full-window subtree BFS fallbacks.
         let margin: CGFloat = 4
         for offset in proximityOffsets {
             let candidate = CGPoint(
                 x: appKitPoint.x + offset.x * margin,
                 y: appKitPoint.y + offset.y * margin
             )
-            if axElementIsTab(
+            if inspectAXElementForTab(
                 at: candidate,
                 axPoint: geometry.axPoint(fromAppKitPoint: candidate),
-                hostFamily: hostSupport.family
-            ) {
+                processIdentifier: processIdentifier,
+                hostFamily: hostSupport.family,
+                inspectedElements: &inspectedElements,
+                allowSubtreeFallback: false
+            ).isTab {
                 DebugLog.debug(
                     DebugLog.dock,
                     "BrowserTabProbe result pid=\(processIdentifier) host=\(hostSupport.description) point=\(NSStringFromPoint(appKitPoint)) => tab (proximity hit at offset \(offset.x * margin), \(offset.y * margin))"
@@ -115,7 +137,11 @@ enum BrowserTabProbe {
     /// This closes the tab under the pointer in every major browser.
     @discardableResult
     static func simulateMiddleClick(at appKitPoint: CGPoint) -> Bool {
-        let geometry = ScreenGeometry(screenFrames: NSScreen.screens.map(\.frame))
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            return false
+        }
+        let geometry = ScreenGeometry(screenFrames: screens.map(\.frame))
         let cgPoint = geometry.axPoint(fromAppKitPoint: appKitPoint)
 
         guard
@@ -136,6 +162,8 @@ enum BrowserTabProbe {
             return false
         }
 
+        mouseDown.flags = []
+        mouseUp.flags = []
         mouseDown.post(tap: .cghidEventTap)
         mouseUp.post(tap: .cghidEventTap)
 
@@ -295,31 +323,46 @@ enum BrowserTabProbe {
         "AXTabPanel",
     ]
 
-    /// Walks upward from the deepest hit element to check if it (or any ancestor
-    /// up to a small depth) has a tab-related AX role.
-    private static func axElementIsTab(
-        at appKitPoint: CGPoint,
-        hostFamily: TabHostFamily
-    ) -> Bool {
-        let geometry = ScreenGeometry(screenFrames: NSScreen.screens.map(\.frame))
-        return axElementIsTab(
-            at: appKitPoint,
-            axPoint: geometry.axPoint(fromAppKitPoint: appKitPoint),
-            hostFamily: hostFamily
-        )
-    }
+    private static let flattenedTabContainerRoles: Set<String> = [
+        "AXGroup",
+        "AXTabGroup",
+        "AXToolbar",
+        "AXWindow",
+        "<nil>",
+    ]
 
-    private static func axElementIsTab(
+    private static func inspectAXElementForTab(
         at appKitPoint: CGPoint,
         axPoint: CGPoint,
-        hostFamily: TabHostFamily
-    ) -> Bool {
+        processIdentifier: pid_t,
+        hostFamily: TabHostFamily,
+        inspectedElements: inout [(element: AXUIElement, role: String)],
+        allowSubtreeFallback: Bool
+    ) -> (isTab: Bool, skipProximity: Bool) {
         guard let element = AXAttributeReader.hitElement(atAXPoint: axPoint) else {
             DebugLog.debug(
                 DebugLog.dock,
                 "BrowserTabProbe hit-test failed at AX point \(NSStringFromPoint(axPoint)) (AppKit \(NSStringFromPoint(appKitPoint)))"
             )
-            return false
+            return (false, false)
+        }
+        if let hitPID = AXAttributeReader.processIdentifier(of: element), hitPID != processIdentifier {
+            // Another app's overlay/popover covers this point; do not probe ±4px behind it.
+            return (false, true)
+        }
+
+        if let existing = inspectedElements.first(where: { AXAttributeReader.sameElement($0.element, element) }) {
+            guard allowSubtreeFallback, flattenedTabContainerRoles.contains(existing.role) else {
+                return (false, false)
+            }
+            return (
+                windowSubtreeContainsTab(
+                    for: element,
+                    at: axPoint,
+                    hostFamily: hostFamily
+                ),
+                false
+            )
         }
 
         // Walk the element and its ancestors, then validate the full ancestry so
@@ -362,6 +405,9 @@ enum BrowserTabProbe {
             current = parent
         }
 
+        let hitRole = ancestry.first?.role ?? "<nil>"
+        inspectedElements.append((element: element, role: hitRole))
+
         if logAndReturnAncestryVerdict(
             ancestry,
             hostFamily: hostFamily,
@@ -369,9 +415,44 @@ enum BrowserTabProbe {
             appKitPoint: appKitPoint,
             interruptionReason: interruptionReason
         ) {
-            return true
+            return (true, false)
         }
 
+        let inPageContent = isInsidePageContentScrollArea(ancestry)
+        if inPageContent {
+            return (false, true)
+        }
+
+        guard allowSubtreeFallback else {
+            return (false, false)
+        }
+
+        let subtreeMatched = windowSubtreeContainsTab(
+            for: element,
+            at: axPoint,
+            hostFamily: hostFamily
+        )
+        return (subtreeMatched, false)
+    }
+
+    private static func axFrame(of element: AXUIElement) -> CGRect? {
+        if let rect = AXAttributeReader.rect("AXFrame" as CFString, from: element) {
+            return rect
+        }
+        guard
+            let position = AXAttributeReader.point(kAXPositionAttribute as CFString, from: element),
+            let size = AXAttributeReader.size(kAXSizeAttribute as CFString, from: element)
+        else {
+            return nil
+        }
+        return CGRect(origin: position, size: size)
+    }
+
+    private static func windowSubtreeContainsTab(
+        for element: AXUIElement,
+        at axPoint: CGPoint,
+        hostFamily: TabHostFamily
+    ) -> Bool {
         guard let window = AXAttributeReader.window(containing: element) else {
             DebugLog.debug(
                 DebugLog.dock,
@@ -384,7 +465,7 @@ enum BrowserTabProbe {
             at: axPoint,
             in: window,
             hostFamily: hostFamily,
-            frame: { AXAttributeReader.rect("AXFrame" as CFString, from: $0) },
+            frame: { axFrame(of: $0) },
             role: { AXAttributeReader.string(kAXRoleAttribute as CFString, from: $0) ?? "<nil>" },
             subrole: { AXAttributeReader.string(kAXSubroleAttribute as CFString, from: $0) ?? "<nil>" },
             title: { AXAttributeReader.string(kAXTitleAttribute as CFString, from: $0) ?? "" },
@@ -396,6 +477,18 @@ enum BrowserTabProbe {
             "BrowserTabProbe window subtree fallback at AX point \(NSStringFromPoint(axPoint)) => \(subtreeMatched ? "tab" : "not-tab")"
         )
         return subtreeMatched
+    }
+
+    private static func isInsidePageContentScrollArea(_ ancestry: [TabAncestryNode]) -> Bool {
+        for (index, node) in ancestry.enumerated() where pageContentRoles.contains(node.role) {
+            if index + 1 < ancestry.count, ancestry[index + 1].role == "AXScrollArea" {
+                return true
+            }
+            if node.role == "AXWebArea" {
+                return true
+            }
+        }
+        return false
     }
 
     static func acceptsMatchedTabAncestry(
@@ -423,6 +516,7 @@ enum BrowserTabProbe {
         in root: Node,
         hostFamily: TabHostFamily,
         maxDepth: Int = 12,
+        maxVisitedNodes: Int = 256,
         frame: (Node) -> CGRect?,
         role: (Node) -> String,
         subrole: (Node) -> String,
@@ -434,10 +528,12 @@ enum BrowserTabProbe {
             (root, 0, []),
         ]
         var nextIndex = 0
+        var visitedNodes = 0
 
-        while nextIndex < queue.count {
+        while nextIndex < queue.count, visitedNodes < maxVisitedNodes {
             let (node, depth, ancestors) = queue[nextIndex]
             nextIndex += 1
+            visitedNodes += 1
 
             let nodeRole = role(node)
             let nodeSubrole = subrole(node)
@@ -460,9 +556,15 @@ enum BrowserTabProbe {
             ] + ancestors
 
             if matchedTabElement,
-               acceptsMatchedTabAncestry(ancestry, hostFamily: hostFamily)
+               acceptsMatchedTabAncestry(ancestry, hostFamily: hostFamily),
+               let nodeFrame = frame(node),
+               nodeFrame.contains(point)
             {
                 return true
+            }
+
+            if isPageContentMarker(ancestry[0]) {
+                continue
             }
 
             guard depth < maxDepth else {
@@ -591,7 +693,7 @@ enum BrowserTabProbe {
             in: tabGroup,
             hostFamily: hostFamily,
             maxDepth: 3,
-            frame: { AXAttributeReader.rect("AXFrame" as CFString, from: $0) },
+            frame: { axFrame(of: $0) },
             role: { AXAttributeReader.string(kAXRoleAttribute as CFString, from: $0) ?? "" },
             subrole: { AXAttributeReader.string(kAXSubroleAttribute as CFString, from: $0) ?? "" },
             title: { AXAttributeReader.string(kAXTitleAttribute as CFString, from: $0) ?? "" },

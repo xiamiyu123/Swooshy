@@ -10,11 +10,10 @@ struct ObservedWindowConstraintStoreTests {
     private let dialogKey = "com.example.app|role=AXWindow|subrole=AXSystemDialog|title=<untitled>"
     private let day: TimeInterval = 24 * 60 * 60
 
+    private let defaultsPool = ScopedUserDefaultsPool()
+
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "Swooshy.ObservedWindowConstraintStoreTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return defaults
+        defaultsPool.make(prefix: "Swooshy.ObservedWindowConstraintStoreTests")
     }
 
     private func makePersistedStore(
@@ -26,6 +25,10 @@ struct ObservedWindowConstraintStoreTests {
             now: now,
             autosaveInterval: 0
         )
+    }
+
+    private func makeIsolatedStore() -> ObservedWindowConstraintStore {
+        makePersistedStore(now: Date.init)
     }
 
     private func makePersistedStore(now: @escaping () -> Date) -> ObservedWindowConstraintStore {
@@ -119,7 +122,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func sharedMaximumBoundsApplyAcrossActions() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(maximumWidth: 1200, maximumHeight: 800),
@@ -142,7 +145,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func sharedSizeBoundsCanBeReadWithoutAnAction() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(maximumWidth: 1200, minimumHeight: 520),
@@ -395,7 +398,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func sharedMinimumBoundsApplyAcrossActions() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(minimumWidth: 860, minimumHeight: 520),
@@ -418,7 +421,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func actionSpecificObservationOverridesSharedBounds() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(maximumWidth: 1200, maximumHeight: 800),
@@ -450,7 +453,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func sharedBoundsRemainFallbackWhenActionHasNoObservation() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(maximumWidth: 1200, maximumHeight: 800),
@@ -473,7 +476,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func sharedMinimumBoundsApplyAcrossQuarterActions() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(minimumWidth: 860, minimumHeight: 520),
@@ -539,6 +542,8 @@ struct ObservedWindowConstraintStoreTests {
 
         #expect(refreshedObservation?.sizeBounds.maximumWidth == 1200)
 
+        currentDate.addTimeInterval(2 * day)
+
         let survivingObservation = store.observation(
             for: cachedAppKey,
             action: .maximize
@@ -549,7 +554,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func latestMinimumConstraintClearsConflictingMaximumBound() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(maximumWidth: 182, maximumHeight: 40),
@@ -580,7 +585,7 @@ struct ObservedWindowConstraintStoreTests {
 
     @Test
     func latestMaximumConstraintClearsConflictingMinimumBound() {
-        let store = ObservedWindowConstraintStore()
+        let store = makeIsolatedStore()
 
         store.record(
             sizeBounds: sizeBounds(minimumWidth: 560, minimumHeight: 672),
@@ -607,5 +612,202 @@ struct ObservedWindowConstraintStoreTests {
         #expect(observation?.sizeBounds.maximumWidth == 182)
         #expect(observation?.sizeBounds.minimumHeight == nil)
         #expect(observation?.sizeBounds.maximumHeight == 40)
+    }
+
+    @Test
+    func observedPreviewObservationIgnoresSmallCellSnappingShortfalls() {
+        let smallShortfall = WindowManager.observedPreviewObservation(
+            requestedFrame: CGRect(x: 0, y: 0, width: 720, height: 900),
+            appliedFrame: CGRect(x: 0, y: 0, width: 712, height: 882)
+        )
+        #expect(smallShortfall.sizeBounds.maximumWidth == nil)
+        #expect(smallShortfall.sizeBounds.maximumHeight == nil)
+
+        let genuineCap = WindowManager.observedPreviewObservation(
+            requestedFrame: CGRect(x: 0, y: 0, width: 1408, height: 704),
+            appliedFrame: CGRect(x: 0, y: 0, width: 668, height: 560)
+        )
+        #expect(genuineCap.sizeBounds.maximumWidth == 668)
+        #expect(genuineCap.sizeBounds.maximumHeight == 560)
+
+        let enforcedMinimum = WindowManager.observedPreviewObservation(
+            requestedFrame: CGRect(x: 0, y: 0, width: 400, height: 300),
+            appliedFrame: CGRect(x: 0, y: 0, width: 520, height: 420)
+        )
+        #expect(enforcedMinimum.sizeBounds.minimumWidth == 520)
+        #expect(enforcedMinimum.sizeBounds.minimumHeight == 420)
+    }
+
+    @Test
+    func discardBoundsContradictedClearsVerifiedMaximaAndEmptyObservations() {
+        let store = makeIsolatedStore()
+        store.record(
+            sizeBounds: sizeBounds(maximumWidth: 600, maximumHeight: 500),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .leftHalf,
+            for: appKey
+        )
+        #expect(store.dockingSizeBounds(for: appKey)?.maximumWidth == 600)
+        #expect(store.dockingSizeBounds(for: appKey)?.maximumHeight == 500)
+
+        store.discardBoundsContradicted(by: CGSize(width: 900, height: 700), for: appKey)
+
+        #expect(store.dockingSizeBounds(for: appKey) == nil)
+        #expect(store.observation(for: appKey, action: .leftHalf) == nil)
+    }
+
+    @Test
+    func recordingContradictingMinAndMaxPairKeepsMinLessThanOrEqualToMax() {
+        let store = makeIsolatedStore()
+        store.record(
+            sizeBounds: sizeBounds(minimumWidth: 900, maximumWidth: 1200),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .maximize,
+            for: appKey
+        )
+        store.record(
+            sizeBounds: sizeBounds(minimumWidth: 500, maximumWidth: 700),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .maximize,
+            for: appKey
+        )
+
+        let bounds = store.observation(for: appKey, action: .maximize)?.sizeBounds
+        if let minWidth = bounds?.minimumWidth, let maxWidth = bounds?.maximumWidth {
+            #expect(minWidth <= maxWidth)
+        }
+        #expect(bounds?.minimumWidth == 500)
+        #expect(bounds?.maximumWidth == 700)
+    }
+
+    @Test
+    func pureReadWithinRefreshIntervalDoesNotAdvanceLastUsedAt() throws {
+        let defaults = makeDefaults()
+        var currentDate = testDate(1_000_000)
+        let store = makePersistedStore(userDefaults: defaults, now: { currentDate })
+
+        store.record(
+            sizeBounds: sizeBounds(minimumWidth: 500),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .leftHalf,
+            for: appKey
+        )
+        store.flushPersistedConstraints()
+
+        // Read 30 minutes later (< 1 hour readRefreshDirtyInterval): lastUsedAt should NOT advance.
+        currentDate = testDate(1_000_000 + 1_800)
+        #expect(store.observation(for: appKey, action: .leftHalf)?.sizeBounds.minimumWidth == 500)
+        #expect(store.sharedSizeBounds(for: appKey)?.minimumWidth == 500)
+        store.flushPersistedConstraints()
+
+        let key = "windowManager.observedWindowConstraintStore"
+        func persistedLastUsedAt() throws -> Double {
+            let data = try #require(defaults.data(forKey: key))
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let apps = try #require(json["applications"] as? [[String: Any]])
+            let entry = try #require(apps.first { $0["applicationKey"] as? String == appKey })
+            return try #require(entry["lastUsedAt"] as? Double)
+        }
+
+        let initialTimestamp = try persistedLastUsedAt()
+        // JSONEncoder default date strategy is timeIntervalSinceReferenceDate.
+        #expect(abs(initialTimestamp - 1_000_000) < 0.001)
+
+        // Read >= 1 hour later: lastUsedAt should advance.
+        currentDate = testDate(1_000_000 + 3_600)
+        #expect(store.observation(for: appKey, action: .leftHalf)?.sizeBounds.minimumWidth == 500)
+        store.flushPersistedConstraints()
+        #expect(abs(try persistedLastUsedAt() - (1_000_000 + 3_600)) < 0.001)
+    }
+
+    @Test
+    func recordingBeyondMaxStoredApplicationsEvictsOldestEntries() throws {
+        let defaults = makeDefaults()
+        var currentDate = testDate(2_000_000)
+        let store = makePersistedStore(userDefaults: defaults, now: { currentDate })
+
+        for index in 0 ..< 130 {
+            currentDate = testDate(2_000_000 + Double(index))
+            store.record(
+                sizeBounds: sizeBounds(minimumWidth: 500),
+                horizontalAnchor: nil,
+                verticalAnchor: nil,
+                action: .leftHalf,
+                for: "com.example.app.\(index)"
+            )
+        }
+        store.flushPersistedConstraints()
+
+        let reloaded = makePersistedStore(userDefaults: defaults, now: { currentDate })
+        #expect(reloaded.observation(for: "com.example.app.0", action: .leftHalf) == nil)
+        #expect(reloaded.observation(for: "com.example.app.1", action: .leftHalf) == nil)
+        #expect(reloaded.observation(for: "com.example.app.2", action: .leftHalf)?.sizeBounds.minimumWidth == 500)
+        #expect(reloaded.observation(for: "com.example.app.129", action: .leftHalf)?.sizeBounds.minimumWidth == 500)
+    }
+
+    @Test
+    func recordingVerifiedMaximumDoesNotPromoteUnverifiedLegacyMaximum() throws {
+        let defaults = makeDefaults()
+        let key = "windowManager.observedWindowConstraintStore"
+        let store = makePersistedStore(userDefaults: defaults, now: { testDate(100) })
+        store.record(
+            sizeBounds: sizeBounds(maximumWidth: 600),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .center,
+            for: appKey
+        )
+        store.shutdown()
+
+        // Strip verifiedMaximumWidth to simulate a legacy unverified entry.
+        let data = try #require(defaults.data(forKey: key))
+        var snapshot = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var entries = try #require(snapshot["applications"] as? [[String: Any]])
+        entries[0].removeValue(forKey: "verifiedMaximumWidth")
+        snapshot["applications"] = entries
+        defaults.set(try JSONSerialization.data(withJSONObject: snapshot), forKey: key)
+
+        let legacy = makePersistedStore(userDefaults: defaults, now: { testDate(101) })
+        legacy.record(
+            sizeBounds: sizeBounds(maximumWidth: 800),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .leftHalf,
+            for: appKey
+        )
+        // sharedSizeBounds keeps min(600, 800) = 600, while verifiedMaximumWidth stays 800;
+        // dockingSizeBounds must return the newly verified 800 cap, NOT the unverified legacy 600 cap.
+        #expect(legacy.sharedSizeBounds(for: appKey)?.maximumWidth == 600)
+        #expect(legacy.dockingSizeBounds(for: appKey)?.maximumWidth == 800)
+    }
+
+    @Test
+    func discardBoundsContradictedRemovesEmptyEntriesAndSkipsNoOpWrites() throws {
+        let defaults = makeDefaults()
+        let key = "windowManager.observedWindowConstraintStore"
+        let store = makePersistedStore(userDefaults: defaults, now: { testDate(100) })
+        store.record(
+            sizeBounds: sizeBounds(maximumWidth: 600),
+            horizontalAnchor: nil,
+            verticalAnchor: nil,
+            action: .leftHalf,
+            for: appKey
+        )
+        store.flushPersistedConstraints()
+
+        // Removing a non-contradicting size should not rewrite or remove the entry.
+        defaults.removeObject(forKey: key)
+        store.discardBoundsContradicted(by: CGSize(width: 500, height: 500), for: appKey)
+        // Use reload-independent check: verify key still absent if we don't force; record stays intact.
+        #expect(store.sharedSizeBounds(for: appKey)?.maximumWidth == 600)
+
+        // Contradicting the only bound deletes the entire empty entry from persistence.
+        store.discardBoundsContradicted(by: CGSize(width: 900, height: 700), for: appKey)
+        store.flushPersistedConstraints()
+        #expect(defaults.data(forKey: key) == nil)
     }
 }

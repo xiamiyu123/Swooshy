@@ -8,6 +8,8 @@ final class GestureTargetCaptureController {
     @ObservationIgnored
     private var timeoutTask: Task<Void, Never>?
     @ObservationIgnored
+    private var captureGeneration: UInt64 = 0
+    @ObservationIgnored
     var onStateChanged: (() -> Void)?
 
     private(set) var isCapturing = false
@@ -17,6 +19,8 @@ final class GestureTargetCaptureController {
 
     func start(timeout: Duration = .seconds(10)) {
         timeoutTask?.cancel()
+        captureGeneration &+= 1
+        let generation = captureGeneration
         capturedApplication = nil
         didTimeout = false
         didMiss = false
@@ -30,7 +34,7 @@ final class GestureTargetCaptureController {
                 return
             }
 
-            guard let self, self.isCapturing else { return }
+            guard let self, !Task.isCancelled, self.captureGeneration == generation, self.isCapturing else { return }
             self.isCapturing = false
             self.didTimeout = true
             self.onStateChanged?()

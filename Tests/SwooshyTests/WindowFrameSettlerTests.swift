@@ -50,6 +50,41 @@ struct WindowFrameSettlerTests {
     }
 
     @Test
+    func mixedExpandAndShrinkPreShrinksBeforeMovingToAvoidEdgeClamp() async throws {
+        var time = 0.0
+        let screenWidth: CGFloat = 1440
+        let screenHeight: CGFloat = 900
+        var current = CGRect(x: 0, y: 100, width: 1000, height: 400)
+        var writes: [String] = []
+        let target = CGRect(x: 720, y: 0, width: 720, height: 900)
+
+        let actual = try await WindowFrameSettler(
+            now: { time },
+            sleep: { time += $0 }
+        ).apply(
+            target,
+            writePosition: { origin in
+                writes.append("position")
+                current.origin = CGPoint(
+                    x: min(origin.x, screenWidth - current.width),
+                    y: min(origin.y, screenHeight - current.height)
+                )
+            },
+            writeSize: { size in
+                writes.append("size")
+                current.size = CGSize(
+                    width: min(size.width, screenWidth - current.minX),
+                    height: min(size.height, screenHeight - current.minY)
+                )
+            },
+            read: { current }
+        )
+
+        #expect(actual == target)
+        #expect(writes.first == "size")
+    }
+
+    @Test
     func jointBottomRightTransitionMovesAndShrinksTogetherAndReleaseReusesIt() async throws {
         let desktop = CGRect(x: 0, y: 83, width: 1408, height: 768)
         let window = DeferredNativeWindow(frame: CGRect(x: 0, y: 30, width: 1408, height: 768))
@@ -81,7 +116,7 @@ struct WindowFrameSettlerTests {
             },
             animationNow: { clock.now },
             animationSleep: { try await clock.sleep(until: $0) },
-            beginTransition: { try animationControl.begin(for: 66517) },
+            beginTransition: { animationControl.begin(for: 66517) },
             endTransition: { animationControl.end(for: 66517) },
             applyFrame: { target in
                 let axTarget = CGRect(x: target.minX, y: 881 - target.maxY, width: target.width, height: target.height)
@@ -213,6 +248,24 @@ struct WindowFrameSettlerTests {
             )
         }
         #expect(writes == 0)
+    }
+
+    @Test
+    func nonResizableClampedPositionStabilizesAndAgreesWithPresentedFrame() async throws {
+        var time = 0.0
+        let clampedFrame = CGRect(x: 0, y: 30, width: 860, height: 672)
+        let target = CGRect(x: 0, y: 10, width: 860, height: 672)
+        var positionWrites = 0
+        let actual = try await WindowFrameSettler(now: { time }, sleep: { time += $0 }).apply(
+            target,
+            writePosition: { _ in positionWrites += 1 },
+            writeSize: nil,
+            read: { clampedFrame },
+            readPresentedFrame: { clampedFrame }
+        )
+        #expect(actual == clampedFrame)
+        #expect(positionWrites == 1)
+        #expect(time >= 0.2)
     }
 }
 

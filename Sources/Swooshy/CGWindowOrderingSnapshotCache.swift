@@ -1,6 +1,14 @@
 import CoreGraphics
 import Foundation
 
+struct OnScreenWindowDescriptor: Equatable, Sendable {
+    let ownerProcessIdentifier: pid_t
+    let windowID: CGWindowID?
+    let frame: CGRect
+    let layer: Int
+    let alpha: Double
+}
+
 @MainActor
 final class CGWindowOrderingSnapshotCache {
     private struct CachedSnapshot {
@@ -17,7 +25,9 @@ final class CGWindowOrderingSnapshotCache {
         ttl: TimeInterval = 0.1,
         now: @escaping () -> Date = Date.init,
         loadWindowInfoList: @escaping () -> [[String: Any]]? = {
-            CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?
+                .filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != ownPID }
         }
     ) {
         self.ttl = ttl
@@ -31,6 +41,38 @@ final class CGWindowOrderingSnapshotCache {
         cachedDescriptors()
             .filter { $0.ownerProcessIdentifier == processIdentifier }
             .map { WindowOrderDescriptor(windowID: $0.windowID, frame: $0.frame) }
+    }
+
+    func onScreenWindows(
+        excludingProcessIdentifiers: Set<pid_t> = []
+    ) -> [OnScreenWindowDescriptor] {
+        let maxLayer = Int(CGWindowLevelForKey(.dockWindow))
+        return cachedDescriptors().compactMap { descriptor in
+            guard
+                descriptor.alpha > 0.01,
+                descriptor.layer >= 0,
+                descriptor.layer < maxLayer,
+                !excludingProcessIdentifiers.contains(descriptor.ownerProcessIdentifier)
+            else {
+                return nil
+            }
+            return OnScreenWindowDescriptor(
+                ownerProcessIdentifier: descriptor.ownerProcessIdentifier,
+                windowID: descriptor.windowID,
+                frame: descriptor.frame,
+                layer: descriptor.layer,
+                alpha: descriptor.alpha
+            )
+        }
+    }
+
+    func topmostWindow(
+        atAXPoint axPoint: CGPoint,
+        excludingProcessIdentifiers: Set<pid_t> = []
+    ) -> OnScreenWindowDescriptor? {
+        onScreenWindows(excludingProcessIdentifiers: excludingProcessIdentifiers).first {
+            $0.frame.width >= 40 && $0.frame.height >= 20 && $0.frame.contains(axPoint)
+        }
     }
 
     func reset() {
@@ -64,6 +106,8 @@ private struct CachedWindowDescriptor {
     let ownerProcessIdentifier: pid_t
     let windowID: CGWindowID?
     let frame: CGRect
+    let layer: Int
+    let alpha: Double
 
     init?(windowInfo: [String: Any]) {
         guard
@@ -85,5 +129,7 @@ private struct CachedWindowDescriptor {
         ownerProcessIdentifier = ownerPID.int32Value
         windowID = (windowInfo[kCGWindowNumber as String] as? NSNumber)?.uint32Value
         self.frame = frame.integral
+        layer = (windowInfo[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+        alpha = (windowInfo[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
     }
 }

@@ -6,8 +6,16 @@ protocol AlertPresenting {
 }
 
 @MainActor
-struct AppAlertPresenter: AlertPresenting {
+final class AppAlertPresenter: AlertPresenting {
+    private var isShowingAlert = false
+
     func show(title: String, message: String) {
+        guard !isShowingAlert else {
+            return
+        }
+        isShowingAlert = true
+        defer { isShowingAlert = false }
+
         NSApplication.shared.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()

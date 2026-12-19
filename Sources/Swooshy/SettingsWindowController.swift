@@ -9,8 +9,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let settingsStore: SettingsStore
     private let gestureTargetCaptureController: GestureTargetCaptureController
     private let hotKeyRegistrationStatusStore: HotKeyRegistrationStatusStore
+    private let launchAtLoginController: LaunchAtLoginController
     private let navigationState = SettingsNavigationState()
+    private let cancelGestureTargetCapture: () -> Void
     private let onPointerInsideChanged: (Bool) -> Void
+    private let onShortcutRecordingChanged: (Bool) -> Void
     private let windowPresenter: UserFacingWindowPresenter
     private var settingsObserver: NSObjectProtocol?
     private var pointerTrackingArea: NSTrackingArea?
@@ -20,17 +23,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         settingsStore: SettingsStore,
         hotKeyRegistrationStatusStore: HotKeyRegistrationStatusStore = HotKeyRegistrationStatusStore(),
         gestureTargetCaptureController: GestureTargetCaptureController = GestureTargetCaptureController(),
+        launchAtLoginController: LaunchAtLoginController = LaunchAtLoginController(),
         previewUpdateAvailable: Bool = false,
         showGestureTriggerRegions: @escaping (CGRect?) -> Void = { _ in },
         startGestureTargetCapture: @escaping () -> Void = {},
         cancelGestureTargetCapture: @escaping () -> Void = {},
         onPointerInsideChanged: @escaping (Bool) -> Void = { _ in },
+        onShortcutRecordingChanged: @escaping (Bool) -> Void = { _ in },
         windowPresenter: UserFacingWindowPresenter = .shared
     ) {
         self.settingsStore = settingsStore
         self.gestureTargetCaptureController = gestureTargetCaptureController
         self.hotKeyRegistrationStatusStore = hotKeyRegistrationStatusStore
+        self.launchAtLoginController = launchAtLoginController
+        self.cancelGestureTargetCapture = cancelGestureTargetCapture
         self.onPointerInsideChanged = onPointerInsideChanged
+        self.onShortcutRecordingChanged = onShortcutRecordingChanged
         self.windowPresenter = windowPresenter
 
         let windowReference = WeakWindowReference()
@@ -44,7 +52,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             },
             startGestureTargetCapture: startGestureTargetCapture,
             cancelGestureTargetCapture: cancelGestureTargetCapture,
-            navigationState: navigationState
+            onShortcutRecordingChanged: onShortcutRecordingChanged,
+            navigationState: navigationState,
+            launchAtLoginController: launchAtLoginController
         )
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hostingController)
@@ -52,7 +62,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         window.setContentSize(NSSize(width: 860, height: 640))
         window.minSize = NSSize(width: 760, height: 560)
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.center()
@@ -94,6 +104,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func shutdown() {
+        cancelGestureTargetCapture()
+        onShortcutRecordingChanged(false)
         setPointerInsideContentView(false)
         removePointerTracking()
 
@@ -102,6 +114,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             self.settingsObserver = nil
         }
 
+        windowPresenter.windowDidClose(window)
         window?.delegate = nil
     }
 
@@ -112,6 +125,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func show() {
         updateWindowTitle()
+        launchAtLoginController.refresh(localize: settingsStore.localized)
         installPointerTrackingIfNeeded()
         windowPresenter.present(window: window) {
             showWindow(nil)
@@ -134,14 +148,34 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard event.trackingArea == pointerTrackingArea else {
+            super.mouseEntered(with: event)
+            return
+        }
         setPointerInsideContentView(true)
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard event.trackingArea == pointerTrackingArea else {
+            super.mouseExited(with: event)
+            return
+        }
         setPointerInsideContentView(false)
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        setPointerInsideContentView(false)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if !(window?.occlusionState.contains(.visible) ?? false) {
+            setPointerInsideContentView(false)
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
+        cancelGestureTargetCapture()
+        onShortcutRecordingChanged(false)
         setPointerInsideContentView(false)
         windowPresenter.windowDidClose(window)
     }

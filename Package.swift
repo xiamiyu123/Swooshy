@@ -24,7 +24,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SwooshyTests",
-            dependencies: ["Swooshy"]
+            dependencies: ["Swooshy", "CMultitouchShim"]
         ),
     ],
     swiftLanguageModes: [.v6]

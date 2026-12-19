@@ -62,11 +62,13 @@ enum WindowAction: Int, CaseIterable, Codable, Hashable, Sendable {
         switch self {
         case .leftHalf,
              .maximize,
-             .center,
-             .bottomLeftQuarter:
+             .center:
+            .area(defaultHorizontalAnchor: .leadingEdge, defaultVerticalAnchor: .trailingEdge)
+        case .bottomLeftQuarter:
             .area(defaultHorizontalAnchor: .leadingEdge, defaultVerticalAnchor: .leadingEdge)
-        case .rightHalf,
-             .bottomRightQuarter:
+        case .rightHalf:
+            .area(defaultHorizontalAnchor: .trailingEdge, defaultVerticalAnchor: .trailingEdge)
+        case .bottomRightQuarter:
             .area(defaultHorizontalAnchor: .trailingEdge, defaultVerticalAnchor: .leadingEdge)
         case .topLeftQuarter:
             .area(defaultHorizontalAnchor: .leadingEdge, defaultVerticalAnchor: .trailingEdge)

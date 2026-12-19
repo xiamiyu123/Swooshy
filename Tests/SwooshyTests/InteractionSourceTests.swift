@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -76,5 +77,22 @@ struct DockElementTokenTests {
 
         #expect(windowIdentifierToken == matchingWindowIdentifierToken)
         #expect(windowIdentifierToken != elementHashToken)
+    }
+
+    @Test
+    func dockItemElementTokenAlwaysUsesElementHash() {
+        let element = AXUIElementCreateApplication(getpid())
+        let dockToken = DockElementToken(dockItemElement: element)
+        let expectedHashToken = DockElementToken(
+            processIdentifier: AXAttributeReader.processIdentifier(of: element) ?? 0,
+            rawHash: Int(bitPattern: CFHash(element as CFTypeRef))
+        )
+        let windowIDToken = DockElementToken(
+            processIdentifier: AXAttributeReader.processIdentifier(of: element) ?? 0,
+            windowIdentifier: 30
+        )
+
+        #expect(dockToken == expectedHashToken)
+        #expect(dockToken != windowIDToken)
     }
 }

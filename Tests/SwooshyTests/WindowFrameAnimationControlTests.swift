@@ -13,8 +13,8 @@ struct WindowFrameAnimationControlTests {
             readEnabled: { _ in reads += 1; return enabled },
             writeEnabled: { _, value in writes.append(value); enabled = value; return .success }
         )
-        try control.begin(for: 42)
-        try control.begin(for: 42)
+        #expect(control.begin(for: 42))
+        #expect(control.begin(for: 42))
         #expect(!enabled)
         control.end(for: 42)
         #expect(!enabled)
@@ -32,14 +32,15 @@ struct WindowFrameAnimationControlTests {
             readEnabled: { _ in original },
             writeEnabled: { _, _ in writes += 1; return .success }
         )
-        try control.begin(for: 42)
+        #expect(control.begin(for: 42))
         control.end(for: 42)
         #expect(writes == 0)
     }
 
     @Test
-    func failedSuppressionStopsBeforeAnyFrameWrites() async {
-        var frameWrites = 0
+    func failedSuppressionSkipsIntermediateFramesAndStillSettlesWithoutRestoring() async throws {
+        var animationWrites = 0
+        var applyWrites = 0
         var flagWrites: [Bool] = []
         let control = WindowFrameAnimationControl(
             readEnabled: { _ in true },
@@ -49,15 +50,17 @@ struct WindowFrameAnimationControlTests {
             originalFrame: CGRect(x: 100, y: 100, width: 800, height: 600),
             desktopFrame: CGRect(x: 0, y: 83, width: 1408, height: 768),
             baseSizeConstraints: .init(),
-            animateFrame: { _ in frameWrites += 1 },
-            beginTransition: { try control.begin(for: 42) },
+            animateFrame: { _ in animationWrites += 1 },
+            beginTransition: { control.begin(for: 42) },
             endTransition: { control.end(for: 42) },
-            applyFrame: { frameWrites += 1; return $0 }
+            applyFrame: { applyWrites += 1; return $0 }
         )
         session.update(action: .bottomRightQuarter)
-        await #expect(throws: WindowManagerError.self) { try await session.commit() }
+        let applied = try await session.commit()
         session.finish()
-        #expect(frameWrites == 0)
+        #expect(applied == CGRect(x: 704, y: 83, width: 704, height: 384))
+        #expect(animationWrites == 0)
+        #expect(applyWrites == 1)
         #expect(flagWrites == [false])
     }
 
@@ -72,7 +75,7 @@ struct WindowFrameAnimationControlTests {
             originalFrame: CGRect(x: 100, y: 100, width: 800, height: 600),
             desktopFrame: CGRect(x: 0, y: 83, width: 1408, height: 768),
             baseSizeConstraints: .init(),
-            beginTransition: { try control.begin(for: 42) },
+            beginTransition: { control.begin(for: 42) },
             endTransition: { control.end(for: 42) },
             applyFrame: { _ in
                 #expect(!enabled)
@@ -97,7 +100,7 @@ struct WindowFrameAnimationControlTests {
             originalFrame: CGRect(x: 100, y: 100, width: 800, height: 600),
             desktopFrame: CGRect(x: 0, y: 83, width: 1408, height: 768),
             baseSizeConstraints: .init(),
-            beginTransition: { try control.begin(for: 42) },
+            beginTransition: { control.begin(for: 42) },
             endTransition: { control.end(for: 42) },
             applyFrame: { frame in
                 #expect(!enabled)
@@ -121,13 +124,26 @@ struct WindowFrameAnimationControlTests {
             readEnabled: { _ in true },
             writeEnabled: { pid, value in writes.append((pid, value)); return .success }
         )
-        try control.begin(for: 42)
-        try control.begin(for: 42)
-        try control.begin(for: 99)
+        #expect(control.begin(for: 42))
+        #expect(control.begin(for: 42))
+        #expect(control.begin(for: 99))
         control.shutdown()
         control.end(for: 42)
         control.end(for: 42)
         control.end(for: 99)
         #expect(writes.filter { $0.1 }.map(\.0).sorted() == [42, 99])
+    }
+
+    @Test
+    func reentrantBeginReturnsFalseWhenInitialSuppressionFailed() {
+        let control = WindowFrameAnimationControl(
+            readEnabled: { _ in true },
+            writeEnabled: { _, _ in .cannotComplete }
+        )
+
+        #expect(!control.begin(for: 77))
+        #expect(!control.begin(for: 77))
+        control.end(for: 77)
+        control.end(for: 77)
     }
 }

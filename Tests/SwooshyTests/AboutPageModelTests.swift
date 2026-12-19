@@ -28,14 +28,16 @@ struct AboutPageModelTests {
         #expect(
             AboutPageModel.versionText(
                 shortVersion: nil,
-                buildVersion: nil
+                buildVersion: nil,
+                preferredLanguages: ["en"]
             ) == "Development Build"
         )
         #expect(
             AboutPageModel.versionText(
                 shortVersion: " ",
-                buildVersion: "42"
-            ) == "Development Build"
+                buildVersion: "42",
+                preferredLanguages: ["zh-Hans"]
+            ) == "开发构建"
         )
     }
 
@@ -114,6 +116,48 @@ struct AboutPageModelTests {
             }
 
             #expect(state == .sourceBuild)
+        }
+    }
+
+    @Test
+    func updateStateHandlesSemVerPrereleaseBuildMetadataAndInvalidStrings() {
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0-beta.1", latestReleaseTag: "v1.2.0")
+                == .updateAvailable
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0-beta.1", latestReleaseTag: "v1.2.0-beta.2")
+                == .updateAvailable
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0-beta.2", latestReleaseTag: "v1.2.0-beta.1")
+                == .upToDate
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0+build.5", latestReleaseTag: "v1.2.0")
+                == .upToDate
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0", latestReleaseTag: "v1.2.0+build.5")
+                == .upToDate
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1..2", latestReleaseTag: "v1.2.0")
+                == .sourceBuild
+        )
+        #expect(
+            AboutPageModel.updateState(currentVersion: "1.2.0", latestReleaseTag: "v1..2")
+                == .checkFailed
+        )
+        for invalid in ["+1.0.0", "-0.0.0", "1.+2.0", "v+1.0.0"] {
+            #expect(
+                AboutPageModel.updateState(currentVersion: invalid, latestReleaseTag: "v1.2.0")
+                    == .sourceBuild
+            )
+            #expect(
+                AboutPageModel.updateState(currentVersion: "1.2.0", latestReleaseTag: invalid)
+                    == .checkFailed
+            )
         }
     }
 }

@@ -14,6 +14,38 @@ struct WindowRecordSnapshot: Equatable {
     let isFullScreen: Bool
     let lastMinimizedAt: Date?
     let boundDockMinimizedHandle: DockMinimizedItemHandle?
+    let subrole: String?
+    let windowID: CGWindowID?
+
+    init(
+        identity: WindowIdentity,
+        appIdentity: AppIdentity,
+        ownerProcessIdentifier: pid_t,
+        title: String,
+        frame: CGRect,
+        isMinimized: Bool,
+        isFocused: Bool,
+        isMain: Bool,
+        isFullScreen: Bool,
+        lastMinimizedAt: Date?,
+        boundDockMinimizedHandle: DockMinimizedItemHandle?,
+        subrole: String? = nil,
+        windowID: CGWindowID? = nil
+    ) {
+        self.identity = identity
+        self.appIdentity = appIdentity
+        self.ownerProcessIdentifier = ownerProcessIdentifier
+        self.title = title
+        self.frame = frame
+        self.isMinimized = isMinimized
+        self.isFocused = isFocused
+        self.isMain = isMain
+        self.isFullScreen = isFullScreen
+        self.lastMinimizedAt = lastMinimizedAt
+        self.boundDockMinimizedHandle = boundDockMinimizedHandle
+        self.subrole = subrole
+        self.windowID = windowID
+    }
 
     func withBoundDockMinimizedHandle(_ handle: DockMinimizedItemHandle?) -> WindowRecordSnapshot {
         WindowRecordSnapshot(
@@ -27,7 +59,9 @@ struct WindowRecordSnapshot: Equatable {
             isMain: isMain,
             isFullScreen: isFullScreen,
             lastMinimizedAt: lastMinimizedAt,
-            boundDockMinimizedHandle: handle
+            boundDockMinimizedHandle: handle,
+            subrole: subrole,
+            windowID: windowID
         )
     }
 }
@@ -35,14 +69,19 @@ struct WindowRecordSnapshot: Equatable {
 @MainActor
 final class RefreshDebouncer<Key: Hashable & Sendable> {
     private let delayNanoseconds: UInt64
+    private let sleep: @Sendable (UInt64) async throws -> Void
     private var tasks: [Key: Task<Void, Never>] = [:]
 
     var scheduledCount: Int {
         tasks.count
     }
 
-    init(delayNanoseconds: UInt64) {
+    init(
+        delayNanoseconds: UInt64,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
+    ) {
         self.delayNanoseconds = delayNanoseconds
+        self.sleep = sleep
     }
 
     func schedule(
@@ -54,9 +93,10 @@ final class RefreshDebouncer<Key: Hashable & Sendable> {
         }
 
         let delayNanoseconds = delayNanoseconds
+        let sleep = sleep
         tasks[key] = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(nanoseconds: delayNanoseconds)
+                try await sleep(delayNanoseconds)
             } catch {
                 return
             }
@@ -106,12 +146,15 @@ final class WindowRegistry {
     private let workspaceNotificationCenter: NotificationCenter
     private let now: () -> Date
     private let refreshDebouncer: RefreshDebouncer<RefreshRequest>
+    private let windowOrderingSnapshotCache = CGWindowOrderingSnapshotCache(ttl: 0.05)
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var applicationsByProcessIdentifier: [pid_t: ApplicationRecord] = [:]
     private var applicationsByBundleURL: [URL: AppIdentity] = [:]
     private var windowsByIdentity: [WindowIdentity: WindowRecord] = [:]
     private var windowIdentitiesByToken: [DockElementToken: WindowIdentity] = [:]
+    private var lastSyncMissRefreshByPID: [pid_t: Date] = [:]
+    private let syncMissRefreshCooldown: TimeInterval = 0.5
     // Reverse index: pid -> number of live windows. Lets `applicationQualityScore`
     // (called from sort comparators) answer "does this app own a window?" in
     // O(1) instead of scanning every window record. Kept in sync with
@@ -178,15 +221,88 @@ final class WindowRegistry {
                 forName: notificationName,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notification in
+                let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 MainActor.assumeIsolated {
-                    self?.scheduleRunningApplicationsRefresh()
+                    guard let self else { return }
+                    self.windowOrderingSnapshotCache.reset()
+                    if let application {
+                        self.handleWorkspaceLifecycleChange(notificationName, application: application)
+                    } else {
+                        self.scheduleRunningApplicationsRefresh()
+                    }
+                }
+            }
+            workspaceObservers.append(observer)
+        }
+
+        let activationNotifications: [Notification.Name] = [
+            NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didDeactivateApplicationNotification,
+        ]
+
+        for notificationName in activationNotifications {
+            let observer = workspaceNotificationCenter.addObserver(
+                forName: notificationName,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let isActivation = notificationName == NSWorkspace.didActivateApplicationNotification
+                let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                MainActor.assumeIsolated {
+                    self?.handleApplicationActivationChange(application, isActivation: isActivation)
                 }
             }
             workspaceObservers.append(observer)
         }
 
         refreshRunningApplications()
+    }
+
+    private func handleApplicationActivationChange(_ application: NSRunningApplication?, isActivation: Bool) {
+        windowOrderingSnapshotCache.reset()
+        guard let application, !application.isTerminated else { return }
+
+        if isActivation {
+            _ = ensureApplicationRegistered(processIdentifier: application.processIdentifier)
+            observationCenter.retryRegistrationIfNeeded(for: application)
+        }
+        scheduleApplicationRefresh(processIdentifier: application.processIdentifier)
+    }
+
+    private func handleWorkspaceLifecycleChange(
+        _ notificationName: Notification.Name,
+        application: NSRunningApplication
+    ) {
+        let pid = application.processIdentifier
+        if notificationName == NSWorkspace.didTerminateApplicationNotification || application.isTerminated {
+            let removed = applicationsByProcessIdentifier.removeValue(forKey: pid)
+            removeWindows(forProcessIdentifier: pid)
+            lastSyncMissRefreshByPID.removeValue(forKey: pid)
+            observationCenter.removeObserver(forProcessIdentifier: pid)
+            if let bundleURL = removed?.identity.bundleURL {
+                recomputeBundleIndex(for: bundleURL)
+            }
+            return
+        }
+
+        if notificationName == NSWorkspace.didLaunchApplicationNotification || applicationsByProcessIdentifier[pid] == nil {
+            _ = ensureApplicationRegistered(processIdentifier: pid)
+        }
+        scheduleApplicationRefresh(processIdentifier: pid)
+    }
+
+    private func recomputeBundleIndex(for bundleURL: URL) {
+        let best = applicationsByProcessIdentifier.values
+            .filter { !$0.application.isTerminated && $0.identity.bundleURL == bundleURL }
+            .max(by: {
+                applicationQualityScore(for: $0.application) < applicationQualityScore(for: $1.application)
+            })?.identity
+        if let best {
+            applicationsByBundleURL[bundleURL] = best
+        } else {
+            applicationsByBundleURL.removeValue(forKey: bundleURL)
+        }
     }
 
     func shutdown() {
@@ -200,6 +316,9 @@ final class WindowRegistry {
         applicationsByProcessIdentifier = [:]
         applicationsByBundleURL = [:]
         windowCountByPID = [:]
+        lastSyncMissRefreshByPID = [:]
+        windowOrderingSnapshotCache.reset()
+        observationCenter.onAccessibilityEvent = nil
         observationCenter.shutdown()
     }
 
@@ -236,6 +355,8 @@ final class WindowRegistry {
         for processIdentifier in staleProcessIdentifiers {
             applicationsByProcessIdentifier.removeValue(forKey: processIdentifier)
             removeWindows(forProcessIdentifier: processIdentifier)
+            lastSyncMissRefreshByPID.removeValue(forKey: processIdentifier)
+            observationCenter.removeObserver(forProcessIdentifier: processIdentifier)
         }
 
         applicationsByProcessIdentifier = Dictionary(
@@ -309,6 +430,46 @@ final class WindowRegistry {
         applicationsByProcessIdentifier[processIdentifier]?.identity
     }
 
+    func ensureApplicationRegistered(processIdentifier: pid_t) -> AppIdentity? {
+        if let existing = applicationsByProcessIdentifier[processIdentifier] {
+            if !existing.application.isTerminated {
+                observationCenter.retryRegistrationIfNeeded(for: existing.application)
+                return existing.identity
+            }
+            applicationsByProcessIdentifier.removeValue(forKey: processIdentifier)
+            removeWindows(forProcessIdentifier: processIdentifier)
+            lastSyncMissRefreshByPID.removeValue(forKey: processIdentifier)
+            observationCenter.removeObserver(forProcessIdentifier: processIdentifier)
+            recomputeBundleIndex(for: existing.identity.bundleURL)
+        }
+
+        guard
+            let application = NSRunningApplication(processIdentifier: processIdentifier),
+            !application.isTerminated,
+            application.activationPolicy != .prohibited,
+            let identity = AppIdentity(application: application)
+        else {
+            return nil
+        }
+
+        applicationsByProcessIdentifier[processIdentifier] = ApplicationRecord(
+            application: application,
+            identity: identity
+        )
+        let bundleURL = identity.bundleURL
+        if let existingBest = applicationsByBundleURL[bundleURL],
+           let existingRecord = applicationsByProcessIdentifier[existingBest.processIdentifier]
+        {
+            if applicationQualityScore(for: application) > applicationQualityScore(for: existingRecord.application) {
+                applicationsByBundleURL[bundleURL] = identity
+            }
+        } else {
+            applicationsByBundleURL[bundleURL] = identity
+        }
+        observationCenter.retryRegistrationIfNeeded(for: application)
+        return identity
+    }
+
     func appIdentity(forBundleURL bundleURL: URL) -> AppIdentity? {
         let canonicalBundleURL = AppIdentity.canonicalBundleURL(from: bundleURL)
 
@@ -373,6 +534,12 @@ final class WindowRegistry {
             return windowIdentity
         }
 
+        let currentDate = now()
+        if let lastRefresh = lastSyncMissRefreshByPID[application.processIdentifier],
+           currentDate.timeIntervalSince(lastRefresh) < syncMissRefreshCooldown {
+            return nil
+        }
+        lastSyncMissRefreshByPID[application.processIdentifier] = currentDate
         refreshApplication(processIdentifier: application.processIdentifier)
         return windowIdentitiesByToken[token]
     }
@@ -434,6 +601,12 @@ final class WindowRegistry {
         )
     }
 
+    func unboundMinimizedWindowSnapshots() -> [WindowRecordSnapshot] {
+        windowsByIdentity.values
+            .map(\.snapshot)
+            .filter { $0.isMinimized && $0.boundDockMinimizedHandle == nil }
+    }
+
     nonisolated static func visibleWindowSnapshotsInStableOrder(
         _ snapshots: [WindowRecordSnapshot]
     ) -> [WindowRecordSnapshot] {
@@ -484,17 +657,23 @@ final class WindowRegistry {
         )?.target
     }
 
+    func clearOrderingSnapshotCache() {
+        windowOrderingSnapshotCache.reset()
+    }
+
     func titleBarHoverHit(
         at appKitPoint: CGPoint,
         titleBarHeight: CGFloat,
-        allowFullScreen: Bool
+        allowFullScreen: Bool,
+        onScreenWindows: [OnScreenWindowDescriptor]? = nil
     ) -> TitleBarHoverHit? {
         Self.titleBarHoverHit(
             at: appKitPoint,
             titleBarHeight: titleBarHeight,
             allowFullScreen: allowFullScreen,
             snapshots: windowsByIdentity.values.map(\.snapshot),
-            screenFrames: NSScreen.screens.map(\.frame)
+            screenFrames: NSScreen.screens.map(\.frame),
+            onScreenWindows: onScreenWindows ?? windowOrderingSnapshotCache.onScreenWindows()
         )
     }
 
@@ -503,7 +682,8 @@ final class WindowRegistry {
         titleBarHeight: CGFloat,
         allowFullScreen: Bool,
         snapshots: [WindowRecordSnapshot],
-        screenFrames: [CGRect]
+        screenFrames: [CGRect],
+        onScreenWindows: [OnScreenWindowDescriptor]? = nil
     ) -> TitleBarHoverHit? {
         guard !screenFrames.isEmpty else {
             return nil
@@ -511,9 +691,32 @@ final class WindowRegistry {
 
         let geometry = ScreenGeometry(screenFrames: screenFrames)
         let triggerHeight = CGFloat(SettingsStore.clampTitleBarTriggerHeight(Double(titleBarHeight)))
-        return snapshots
+
+        let candidateSnapshots: [WindowRecordSnapshot]
+        if let onScreenWindows {
+            let axPoint = geometry.axPoint(fromAppKitPoint: appKitPoint)
+            guard let topmostWindow = onScreenWindows.first(where: {
+                $0.frame.width >= 40 && $0.frame.height >= 20 && $0.frame.contains(axPoint)
+            }) else {
+                return nil
+            }
+
+            candidateSnapshots = snapshots.filter { snapshot in
+                snapshotMatchesOnScreenWindow(snapshot, topmostWindow)
+            }
+            guard !candidateSnapshots.isEmpty else {
+                return nil
+            }
+        } else {
+            candidateSnapshots = snapshots
+        }
+
+        return candidateSnapshots
             .compactMap { snapshot -> (snapshot: WindowRecordSnapshot, frame: CGRect)? in
                 guard !snapshot.isMinimized else {
+                    return nil
+                }
+                guard snapshot.subrole != "AXUnknown" else {
                     return nil
                 }
                 guard allowFullScreen || !snapshot.isFullScreen else {
@@ -552,9 +755,38 @@ final class WindowRegistry {
                     ),
                     processIdentifier: candidate.snapshot.ownerProcessIdentifier,
                     frame: candidate.frame,
-                    isFullScreen: candidate.snapshot.isFullScreen
+                    isFullScreen: candidate.snapshot.isFullScreen,
+                    windowID: candidate.snapshot.windowID,
+                    axWindowFrame: candidate.snapshot.frame
                 )
             }
+    }
+
+    nonisolated private static func snapshotMatchesOnScreenWindow(
+        _ snapshot: WindowRecordSnapshot,
+        _ descriptor: OnScreenWindowDescriptor
+    ) -> Bool {
+        guard snapshot.ownerProcessIdentifier == descriptor.ownerProcessIdentifier else {
+            return false
+        }
+
+        if
+            let snapshotWindowID = snapshot.windowID,
+            snapshotWindowID != kCGNullWindowID,
+            let descriptorWindowID = descriptor.windowID,
+            descriptorWindowID != kCGNullWindowID
+        {
+            return snapshotWindowID == descriptorWindowID
+        }
+
+        return framesAreClose(snapshot.frame, descriptor.frame, tolerance: 12)
+    }
+
+    nonisolated private static func framesAreClose(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat) -> Bool {
+        abs(lhs.minX - rhs.minX) <= tolerance &&
+            abs(lhs.minY - rhs.minY) <= tolerance &&
+            abs(lhs.width - rhs.width) <= tolerance &&
+            abs(lhs.height - rhs.height) <= tolerance
     }
 
     func bindDockMinimizedHandle(
@@ -591,8 +823,12 @@ final class WindowRegistry {
         var liveWindowIdentities: Set<WindowIdentity> = []
         var liveWindowTokens: Set<DockElementToken> = []
 
+        var seenTokens: Set<DockElementToken> = []
         for window in windows {
             let token = DockElementToken(element: window)
+            guard seenTokens.insert(token).inserted else {
+                continue
+            }
             let recordIdentity = matchedIdentityByToken[token] ?? WindowIdentity()
             let previousRecord = windowsByIdentity[recordIdentity]
             let previousSnapshot = previousRecord?.snapshot
@@ -626,7 +862,6 @@ final class WindowRegistry {
 
         for existingRecord in existingRecords where !liveWindowIdentities.contains(existingRecord.identity) {
             windowsByIdentity.removeValue(forKey: existingRecord.identity)
-            windowIdentitiesByToken.removeValue(forKey: existingRecord.token)
             // Index: an identity we previously tracked is gone for this pid.
             decrementWindowCount(for: existingRecord.ownerProcessIdentifier)
         }
@@ -663,15 +898,21 @@ final class WindowRegistry {
         let isFocused = AXAttributeReader.bool(kAXFocusedAttribute as CFString, from: window) ?? false
         let isMain = AXAttributeReader.bool(kAXMainAttribute as CFString, from: window) ?? false
         let isFullScreen = AXAttributeReader.bool("AXFullScreen" as CFString, from: window) ?? false
+        let subrole = AXAttributeReader.string(kAXSubroleAttribute as CFString, from: window)
+        let windowID = AXAttributeReader.windowIdentifier(of: window)
 
         let lastMinimizedAt: Date?
-        if
-            previousSnapshot?.isMinimized == false,
-            isMinimized
-        {
-            lastMinimizedAt = now()
+        let boundDockMinimizedHandle: DockMinimizedItemHandle?
+        if isMinimized {
+            if previousSnapshot?.isMinimized == false {
+                lastMinimizedAt = now()
+            } else {
+                lastMinimizedAt = previousSnapshot?.lastMinimizedAt
+            }
+            boundDockMinimizedHandle = previousSnapshot?.boundDockMinimizedHandle
         } else {
-            lastMinimizedAt = previousSnapshot?.lastMinimizedAt
+            lastMinimizedAt = nil
+            boundDockMinimizedHandle = nil
         }
 
         return WindowRecordSnapshot(
@@ -685,7 +926,9 @@ final class WindowRegistry {
             isMain: isMain,
             isFullScreen: isFullScreen,
             lastMinimizedAt: lastMinimizedAt,
-            boundDockMinimizedHandle: previousSnapshot?.boundDockMinimizedHandle
+            boundDockMinimizedHandle: boundDockMinimizedHandle,
+            subrole: subrole,
+            windowID: windowID
         )
     }
 

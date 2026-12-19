@@ -161,26 +161,39 @@ struct SmoothDockingTests {
     func previewDoesNotPersistConstraintCandidates() async {
         var current = CGRect(x: 0, y: 83, width: 704, height: 384)
         var observations = 0
+        var applyCount = 0
+        var applySignal: CheckedContinuation<Void, Never>?
         let session = SmoothDockingSession(
             originalFrame: current,
             desktopFrame: desktopFrame,
             baseSizeConstraints: .init(),
             applyFrame: { requested in
+                applyCount += 1
                 current.origin = requested.origin
+                applySignal?.resume()
+                applySignal = nil
                 return current
             },
             recordConstraintObservation: { _, _, _ in observations += 1 }
         )
         session.update(action: .center)
-        try? await Task.sleep(for: .milliseconds(40))
+        await withCheckedContinuation { continuation in
+            if applyCount > 0 {
+                continuation.resume()
+            } else {
+                applySignal = continuation
+            }
+        }
         session.finish()
 
+        #expect(applyCount >= 1)
         #expect(observations == 0)
     }
 
     @Test
     func commitVerifiesAndRemovesStaleCachedBounds() async throws {
-        let defaults = UserDefaults(suiteName: "SmoothDockingTests.\(UUID().uuidString)")!
+        let scopedDefaults = ScopedUserDefaults(prefix: "SmoothDockingTests")
+        let defaults = scopedDefaults.defaults
         var store = ObservedWindowConstraintStore(userDefaults: defaults, autosaveInterval: 0)
         let key = "chrome-window"
         store.record(
@@ -398,7 +411,7 @@ struct SmoothDockingTests {
     }
 
     @Test
-    func smoothDockingSessionRetargetsAfterDetectingSizeConstraint() async {
+    func smoothDockingSessionRetargetsAfterDetectingSizeConstraint() async throws {
         let constrainedSize = CGSize(width: 560, height: 672)
         var currentFrame = CGRect(x: 323, y: 179, width: 560, height: 672)
 
@@ -426,7 +439,7 @@ struct SmoothDockingTests {
         )
 
         session.update(action: .topRightQuarter)
-        _ = try? await session.commit()
+        _ = try await session.commit()
         session.finish()
 
         #expect(currentFrame.size == constrainedSize)
@@ -501,5 +514,48 @@ struct SmoothDockingTests {
 
         #expect(writes == 0)
         #expect(currentFrame == targetFrame)
+    }
+
+    @Test
+    func deallocatingSessionMidTransitionStillCallsEndTransition() async {
+        var beginCount = 0
+        var endCount = 0
+        var enteredApply = false
+        var releaseApply: CheckedContinuation<CGRect, Error>?
+
+        do {
+            let session = SmoothDockingSession(
+                originalFrame: CGRect(x: 100, y: 100, width: 600, height: 400),
+                desktopFrame: desktopFrame,
+                baseSizeConstraints: SmoothDockingSizeConstraints(),
+                beginTransition: {
+                    beginCount += 1
+                    return false
+                },
+                endTransition: {
+                    endCount += 1
+                },
+                applyFrame: { frame in
+                    enteredApply = true
+                    return try await withCheckedThrowingContinuation { continuation in
+                        releaseApply = continuation
+                    }
+                }
+            )
+            session.update(action: .leftHalf)
+            while !enteredApply {
+                await Task.yield()
+            }
+            session.finish()
+        }
+
+        // Session is now deallocated while applyFrame is still suspended.
+        releaseApply?.resume(throwing: CancellationError())
+        for _ in 0 ..< 10 {
+            await Task.yield()
+        }
+
+        #expect(beginCount == 1)
+        #expect(endCount == 1)
     }
 }

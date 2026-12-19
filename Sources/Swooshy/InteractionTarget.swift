@@ -131,8 +131,15 @@ struct DockElementToken: Hashable, Sendable {
         if let windowIdentifier = AXAttributeReader.windowIdentifier(of: element), windowIdentifier != 0 {
             value = .windowIdentifier(windowIdentifier)
         } else {
-            value = .elementHash(Int(CFHash(element as CFTypeRef)))
+            value = .elementHash(Int(bitPattern: CFHash(element as CFTypeRef)))
         }
+    }
+
+    /// Dock items share the Dock window's CGWindowID via `_AXUIElementGetWindow`,
+    /// so keying them by window identifier would collapse every item onto one token.
+    init(dockItemElement element: AXUIElement) {
+        processIdentifier = AXAttributeReader.processIdentifier(of: element) ?? 0
+        value = .elementHash(Int(bitPattern: CFHash(element as CFTypeRef)))
     }
 
     init(processIdentifier: pid_t = 0, rawHash: Int) {

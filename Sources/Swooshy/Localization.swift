@@ -2,6 +2,7 @@ import Foundation
 
 enum L10n {
     private static let preferredLanguagesOverrideStore = PreferredLanguagesOverrideStore()
+    private static let bundleCache = LocalizationBundleCache()
 
     static func setPreferredLanguagesOverride(_ languages: [String]?) {
         preferredLanguagesOverrideStore.set(languages)
@@ -28,6 +29,13 @@ enum L10n {
         for localeIdentifier: String?,
         preferredLanguages: [String]? = nil
     ) -> Bundle {
+        if let resolved = localization(
+            for: localeIdentifier,
+            preferredLanguages: preferredLanguages
+        ), let bundle = localizedBundle(forLocalization: resolved) {
+            return bundle
+        }
+
         let preferences = localePreferences(
             explicitLocaleIdentifier: localeIdentifier,
             preferredLanguages: preferredLanguages
@@ -107,16 +115,27 @@ enum L10n {
         }
     }
 
+    private static func localizedBundle(forLocalization localization: String) -> Bundle? {
+        if let cached = bundleCache.bundle(for: localization) {
+            return cached
+        }
+        guard
+            let matched = matchingLocalization(for: localization),
+            let url = resourcesBundle.url(forResource: matched, withExtension: "lproj"),
+            let bundle = Bundle(url: url)
+        else {
+            return nil
+        }
+        bundleCache.store(bundle, for: localization)
+        if matched != localization {
+            bundleCache.store(bundle, for: matched)
+        }
+        return bundle
+    }
+
     private static func localizedBundle(for candidates: [String]) -> Bundle? {
         for candidate in candidates {
-            guard
-                let localization = matchingLocalization(for: candidate),
-                let url = resourcesBundle.url(forResource: localization, withExtension: "lproj")
-            else {
-                continue
-            }
-
-            if let bundle = Bundle(url: url) {
+            if let bundle = localizedBundle(forLocalization: candidate) {
                 return bundle
             }
         }
@@ -125,6 +144,23 @@ enum L10n {
     }
 
     private static let resourcesBundle: Bundle = .appResources
+}
+
+private final class LocalizationBundleCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bundles: [String: Bundle] = [:]
+
+    func bundle(for localization: String) -> Bundle? {
+        lock.lock()
+        defer { lock.unlock() }
+        return bundles[localization]
+    }
+
+    func store(_ bundle: Bundle, for localization: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        bundles[localization] = bundle
+    }
 }
 
 private final class PreferredLanguagesOverrideStore: @unchecked Sendable {

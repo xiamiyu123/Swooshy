@@ -89,6 +89,8 @@ disables it to prevent native AX animations from interrupting the joint frames.
 It restores the original value after final confirmation, failure, or cancellation.
 Overlapping operations in the same application share this scope; only the last
 one restores the value. Shutdown also restores active scopes. If disabling fails,
-the operation fails before writing any geometry. An already disabled or unavailable
-attribute is left untouched. This attribute is not a documented animation API.
-The session log records its value (`unknown` if unavailable) and `transition=joint`.
+the intermediate animation frames are skipped and the operation proceeds directly
+to final confirmation without attempting to restore the attribute. An already
+disabled or unavailable attribute is left untouched. This attribute is not a
+documented animation API. The session log records its value (`unknown` if
+unavailable) and `transition=joint`.

@@ -144,6 +144,7 @@ final class GestureHUDRenderView: NSVisualEffectView {
     private let glyphBadgeView = NSView(frame: .zero)
     private var currentModel: GestureHUDRenderModel?
     private var currentStyle: GestureHUDStyle?
+    private var activeSizeConstraints: [NSLayoutConstraint] = []
 
     static func panelSize(for style: GestureHUDStyle) -> NSSize {
         gestureHUDStyleConfiguration(for: style).panelSize
@@ -198,6 +199,9 @@ final class GestureHUDRenderView: NSVisualEffectView {
         layer?.borderWidth = configuration.borderWidth
 
         subviews.forEach { $0.removeFromSuperview() }
+        NSLayoutConstraint.deactivate(activeSizeConstraints)
+        activeSizeConstraints = []
+        invalidateIntrinsicContentSize()
 
         messageLabel.font = .systemFont(ofSize: 12, weight: .medium)
         messageLabel.textColor = .labelColor
@@ -255,34 +259,45 @@ final class GestureHUDRenderView: NSVisualEffectView {
             row.addArrangedSubview(textStack)
             addSubview(row)
 
+            let sizeConstraints = [
+                glyphBadgeView.widthAnchor.constraint(equalToConstant: 24),
+                glyphBadgeView.heightAnchor.constraint(equalToConstant: 24),
+                glyphView.widthAnchor.constraint(equalToConstant: 22),
+                glyphView.heightAnchor.constraint(equalToConstant: 22),
+            ]
+            activeSizeConstraints = sizeConstraints
             NSLayoutConstraint.activate([
                 row.leadingAnchor.constraint(equalTo: leadingAnchor),
                 row.trailingAnchor.constraint(equalTo: trailingAnchor),
                 row.topAnchor.constraint(equalTo: topAnchor),
                 row.bottomAnchor.constraint(equalTo: bottomAnchor),
-                glyphBadgeView.widthAnchor.constraint(equalToConstant: 24),
-                glyphBadgeView.heightAnchor.constraint(equalToConstant: 24),
                 glyphView.centerXAnchor.constraint(equalTo: glyphBadgeView.centerXAnchor),
                 glyphView.centerYAnchor.constraint(equalTo: glyphBadgeView.centerYAnchor),
-                glyphView.widthAnchor.constraint(equalToConstant: 22),
-                glyphView.heightAnchor.constraint(equalToConstant: 22),
-            ])
+            ] + sizeConstraints)
         case .minimal:
             glyphBadgeView.addSubview(glyphView)
             addSubview(glyphBadgeView)
 
+            let sizeConstraints = [
+                glyphBadgeView.widthAnchor.constraint(equalToConstant: 20),
+                glyphBadgeView.heightAnchor.constraint(equalToConstant: 20),
+                glyphView.widthAnchor.constraint(equalToConstant: 18),
+                glyphView.heightAnchor.constraint(equalToConstant: 18),
+            ]
+            activeSizeConstraints = sizeConstraints
             NSLayoutConstraint.activate([
                 glyphBadgeView.centerXAnchor.constraint(equalTo: centerXAnchor),
                 glyphBadgeView.centerYAnchor.constraint(equalTo: centerYAnchor),
-                glyphBadgeView.widthAnchor.constraint(equalToConstant: 20),
-                glyphBadgeView.heightAnchor.constraint(equalToConstant: 20),
                 glyphView.centerXAnchor.constraint(equalTo: glyphBadgeView.centerXAnchor),
                 glyphView.centerYAnchor.constraint(equalTo: glyphBadgeView.centerYAnchor),
-                glyphView.widthAnchor.constraint(equalToConstant: 18),
-                glyphView.heightAnchor.constraint(equalToConstant: 18),
-            ])
+            ] + sizeConstraints)
         }
     }
+}
+
+private final class NonActivatingHUDPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 @MainActor
@@ -302,7 +317,7 @@ final class GestureFeedbackController: GestureFeedbackPresenting {
 
     init(settingsStore: SettingsStore) {
         self.settingsStore = settingsStore
-        panel = NSPanel(
+        panel = NonActivatingHUDPanel(
             contentRect: NSRect(origin: .zero, size: currentPanelSize),
             styleMask: [.nonactivatingPanel, .hudWindow, .fullSizeContentView],
             backing: .buffered,
@@ -337,7 +352,7 @@ final class GestureFeedbackController: GestureFeedbackPresenting {
         panel.hasShadow = settingsStore.gestureHUDStyle != .minimal
         panel.alphaValue = 0
 
-        previewPanel = NSPanel(
+        previewPanel = NonActivatingHUDPanel(
             contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
@@ -355,6 +370,19 @@ final class GestureFeedbackController: GestureFeedbackPresenting {
         previewPanel.titlebarAppearsTransparent = true
         previewPanel.contentView = previewView
         previewPanel.alphaValue = 0
+    }
+
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            dismissTask?.cancel()
+            dismissTask = nil
+            previewPanel.orderOut(nil)
+            panel.orderOut(nil)
+        }
     }
 
     func show(
@@ -418,7 +446,10 @@ final class GestureFeedbackController: GestureFeedbackPresenting {
     }
 
     private func frame(for anchorPoint: CGPoint) -> NSRect {
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchorPoint) })
+        let screen = NSScreen.screens.first(where: { screen in
+            screen.frame.minX <= anchorPoint.x && anchorPoint.x <= screen.frame.maxX &&
+            screen.frame.minY <= anchorPoint.y && anchorPoint.y <= screen.frame.maxY
+        }) ?? NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? .zero
 
         return GestureHUDPlacementResolver.frame(

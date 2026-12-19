@@ -16,6 +16,20 @@ enum DebugLog {
     static let windows = Channel(name: "windows", logger: Logger(subsystem: subsystem, category: "windows"))
     static let accessibility = Channel(name: "accessibility", logger: Logger(subsystem: subsystem, category: "accessibility"))
 
+    private struct TestOverrides: Sendable {
+        var enabledOverride: Bool?
+        var sinkOverride: (@Sendable (String, String, String) -> Void)?
+    }
+
+    @TaskLocal private static var testOverrides = TestOverrides()
+    private static let envDebugLogsEnabled = ProcessInfo.processInfo.environment["SWOOSHY_DEBUG_LOGS"] == "1"
+    private static let isRunningUnderTests: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["XCTestConfigurationFilePath"] != nil ||
+            environment["XCTestBundlePath"] != nil ||
+            NSClassFromString("XCTestCase") != nil
+    }()
+
     private static let fileSink = DebugLogFileSink()
     private static let fileWriter = DebugLogFileWriter(fileSink: fileSink)
 
@@ -41,9 +55,27 @@ enum DebugLog {
         fileSink.currentLogFileURL.path
     }
 
+    static func flush() async {
+        await fileWriter.flush()
+    }
+
     static var isEnabled: Bool {
-        ProcessInfo.processInfo.environment["SWOOSHY_DEBUG_LOGS"] == "1" ||
+        if let override = testOverrides.enabledOverride {
+            return override
+        }
+        return envDebugLogsEnabled ||
             UserDefaults.standard.bool(forKey: AppUserDefaultsKeys.debugLoggingEnabled)
+    }
+
+    static func withTestingOverrides(
+        isEnabled: Bool?,
+        onWrite: (@Sendable (String, String, String) -> Void)? = nil,
+        body: () -> Void
+    ) {
+        $testOverrides.withValue(
+            TestOverrides(enabledOverride: isEnabled, sinkOverride: onWrite),
+            operation: body
+        )
     }
 
     private static func log(
@@ -60,6 +92,11 @@ enum DebugLog {
     }
 
     private static func writeToFile(level: String, channel: Channel, message: String) {
+        if let sinkOverride = testOverrides.sinkOverride {
+            sinkOverride(level, channel.name, message)
+            return
+        }
+        guard !isRunningUnderTests else { return }
         fileWriter.append(level: level, channel: channel.name, message: message)
     }
 }
@@ -201,7 +238,7 @@ actor DebugLogFileSink {
             let line = "\(timestampFormatter.string(from: date)) [\(level)] [\(channel)] [pid=\(ProcessInfo.processInfo.processIdentifier)] \(message)\n"
             try performMaintenanceIfNeeded()
             try closeStaleFileHandleIfNeeded()
-            try rotateCurrentLogIfNeeded(projectedAdditionalBytes: Int64(line.utf8.count))
+            try rotateCurrentLogIfNeeded(projectedAdditionalBytes: Int64(line.utf8.count), now: date)
             let handle = try logFileHandle()
             try handle.write(contentsOf: Data(line.utf8))
         } catch {
@@ -219,14 +256,15 @@ actor DebugLogFileSink {
         }
 
         try ensureLogDirectoryExists()
-        try pruneArchivedLogs(now: now)
+        pruneArchivedLogs(now: now)
         lastMaintenanceDate = now
     }
 
     private func ensureLogDirectoryExists() throws {
         try fileManager.createDirectory(
             at: logDirectoryURL,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
     }
 
@@ -248,7 +286,7 @@ actor DebugLogFileSink {
         try closeCurrentFileHandle()
     }
 
-    private func rotateCurrentLogIfNeeded(projectedAdditionalBytes: Int64) throws {
+    private func rotateCurrentLogIfNeeded(projectedAdditionalBytes: Int64, now: Date) throws {
         guard let currentFileSize = currentLogFileSize() else {
             return
         }
@@ -269,10 +307,17 @@ actor DebugLogFileSink {
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             // A concurrent instance rotated the file between our existence
             // check and the move; the next append opens a fresh debug.log.
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            let fallbackURL = logDirectoryURL.appendingPathComponent("debug-\(UUID().uuidString).log")
+            do {
+                try fileManager.moveItem(at: currentLogFileURL, to: fallbackURL)
+            } catch let retryError as CocoaError where retryError.code == .fileNoSuchFile {
+            }
         }
+        pruneArchivedLogs(now: now)
     }
 
-    private func pruneArchivedLogs(now: Date) throws {
+    private func pruneArchivedLogs(now: Date) {
         let archiveURLs = archivedLogURLs()
         let expiredCutoff = now.addingTimeInterval(-archivedLogRetentionInterval)
 
@@ -282,7 +327,11 @@ actor DebugLogFileSink {
             let modificationDate = modificationDate(for: archiveURL) ?? .distantPast
 
             guard modificationDate >= expiredCutoff else {
-                try fileManager.removeItem(at: archiveURL)
+                do {
+                    try fileManager.removeItem(at: archiveURL)
+                } catch {
+                    NSLog("Swooshy debug log archive removal failed for %@: %@", archiveURL.lastPathComponent, error.localizedDescription)
+                }
                 continue
             }
 
@@ -303,7 +352,11 @@ actor DebugLogFileSink {
 
         let excessArchives = sortedArchiveURLs.prefix(sortedArchiveURLs.count - maximumArchivedLogCount)
         for archive in excessArchives {
-            try fileManager.removeItem(at: archive.url)
+            do {
+                try fileManager.removeItem(at: archive.url)
+            } catch {
+                NSLog("Swooshy debug log archive removal failed for %@: %@", archive.url.lastPathComponent, error.localizedDescription)
+            }
         }
     }
 
@@ -317,7 +370,11 @@ actor DebugLogFileSink {
         // O_APPEND makes the kernel position every write at end-of-file
         // atomically, so concurrent instances cannot clobber each other's
         // appends the way an explicit seek-then-write can.
-        let descriptor = open(currentLogFileURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        let descriptor = open(
+            currentLogFileURL.path,
+            O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+            0o600
+        )
         guard descriptor >= 0 else {
             throw NSError(
                 domain: NSPOSIXErrorDomain,
@@ -325,6 +382,7 @@ actor DebugLogFileSink {
                 userInfo: [NSFilePathErrorKey: currentLogFileURL.path]
             )
         }
+        _ = fchmod(descriptor, 0o600)
 
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         self.fileHandle = handle
@@ -337,14 +395,16 @@ actor DebugLogFileSink {
             return
         }
 
+        defer {
+            self.fileHandle = nil
+            self.fileHandleIdentity = nil
+        }
         try fileHandle.close()
-        self.fileHandle = nil
-        self.fileHandleIdentity = nil
     }
 
     private func fileIdentity(atPath path: String) -> FileIdentity? {
         var status = stat()
-        guard stat(path, &status) == 0 else {
+        guard lstat(path, &status) == 0 else {
             return nil
         }
 
@@ -362,7 +422,7 @@ actor DebugLogFileSink {
 
     private func currentLogFileSize() -> Int64? {
         var status = stat()
-        guard stat(currentLogFileURL.path, &status) == 0 else {
+        guard lstat(currentLogFileURL.path, &status) == 0 else {
             return nil
         }
 

@@ -37,15 +37,21 @@ final class SettingsStore {
     @ObservationIgnored
     private let userDefaults: UserDefaults
     @ObservationIgnored
+    private let syncsGlobalLocalization: Bool
+    @ObservationIgnored
     private var notificationDispatchPending = false
     @ObservationIgnored
     private var pendingChangeCategories: SettingsChangeCategory = []
+    @ObservationIgnored
+    private var suppressingClampDidSet = false
 
     var languageOverride: AppLanguage {
         didSet {
             guard oldValue != languageOverride else { return }
             userDefaults.set(languageOverride.rawValue, forKey: Keys.languageOverride)
-            L10n.setPreferredLanguagesOverride(preferredLanguages)
+            if syncsGlobalLocalization {
+                L10n.setPreferredLanguagesOverride(preferredLanguages)
+            }
             notifyDidChange(.localization)
         }
     }
@@ -60,9 +66,12 @@ final class SettingsStore {
 
     var dockingAnimationDurationMilliseconds: Double {
         didSet {
+            guard !suppressingClampDidSet else { return }
             let duration = Self.clampDockingAnimationDuration(dockingAnimationDurationMilliseconds)
             if dockingAnimationDurationMilliseconds != duration {
+                suppressingClampDidSet = true
                 dockingAnimationDurationMilliseconds = duration
+                suppressingClampDidSet = false
             }
             guard oldValue != duration else { return }
             userDefaults.set(duration, forKey: Keys.dockingAnimationDurationMilliseconds)
@@ -132,12 +141,15 @@ final class SettingsStore {
 
     var smartBrowserTabCloseEnabled: Bool {
         didSet {
+            guard !suppressingClampDidSet else { return }
             if smartBrowserTabCloseEnabled, !experimentalBrowserTabCloseEnabled {
                 // The Settings UI disables this toggle while the experimental
                 // feature is off, but UI gating is not a hard guarantee. Drop
                 // the write and log it so a silently-rejected enable is
                 // diagnosable instead of looking like a successful no-op.
+                suppressingClampDidSet = true
                 smartBrowserTabCloseEnabled = false
+                suppressingClampDidSet = false
                 DebugLog.info(
                     DebugLog.settings,
                     "Ignored smartBrowserTabCloseEnabled=true while experimental browser tab close is disabled"
@@ -187,15 +199,14 @@ final class SettingsStore {
 
     var dangerGestureConfirmationDuration: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: dangerGestureConfirmationDuration,
                 oldValue: oldValue,
                 clamp: Self.clampDangerGestureConfirmationDuration,
                 forKey: Keys.dangerGestureConfirmationDuration,
-                logLabel: "Danger gesture confirmation duration"
-            ) {
-                dangerGestureConfirmationDuration = clampedValue
-            }
+                logLabel: "Danger gesture confirmation duration",
+                writeClamped: { dangerGestureConfirmationDuration = $0 }
+            )
         }
     }
 
@@ -260,71 +271,66 @@ final class SettingsStore {
     // behavior. Remove with executeGestureOnRelease once that path is gone.
     var reverseCancelSensitivity: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: reverseCancelSensitivity,
                 oldValue: oldValue,
                 clamp: Self.clampSensitivity,
                 forKey: Keys.reverseCancelSensitivity,
-                logLabel: "Reverse cancel sensitivity"
-            ) {
-                reverseCancelSensitivity = clampedValue
-            }
+                logLabel: "Reverse cancel sensitivity",
+                writeClamped: { reverseCancelSensitivity = $0 }
+            )
         }
     }
 
     var swipeSensitivity: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: swipeSensitivity,
                 oldValue: oldValue,
                 clamp: Self.clampSensitivity,
                 forKey: Keys.swipeSensitivity,
-                logLabel: "Swipe sensitivity"
-            ) {
-                swipeSensitivity = clampedValue
-            }
+                logLabel: "Swipe sensitivity",
+                writeClamped: { swipeSensitivity = $0 }
+            )
         }
     }
 
     var pinchSensitivity: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: pinchSensitivity,
                 oldValue: oldValue,
                 clamp: Self.clampSensitivity,
                 forKey: Keys.pinchSensitivity,
-                logLabel: "Pinch sensitivity"
-            ) {
-                pinchSensitivity = clampedValue
-            }
+                logLabel: "Pinch sensitivity",
+                writeClamped: { pinchSensitivity = $0 }
+            )
         }
     }
 
     var titleBarTriggerHeight: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: titleBarTriggerHeight,
                 oldValue: oldValue,
                 clamp: Self.clampTitleBarTriggerHeight,
                 forKey: Keys.titleBarTriggerHeight,
-                logLabel: "Title-bar trigger height"
-            ) {
-                titleBarTriggerHeight = clampedValue
-            }
+                logLabel: "Title-bar trigger height",
+                writeClamped: { titleBarTriggerHeight = $0 }
+            )
         }
     }
 
     var titleBarCornerDragHoldDuration: Double {
         didSet {
-            if let clampedValue = clampedAdvancedGestureDouble(
+            clampedAdvancedGestureDouble(
                 currentValue: titleBarCornerDragHoldDuration,
                 oldValue: oldValue,
                 clamp: Self.clampTitleBarCornerDragHoldDuration,
                 forKey: Keys.titleBarCornerDragHoldDuration,
-                logLabel: "Title-bar corner drag hold duration"
-            ) {
-                titleBarCornerDragHoldDuration = clampedValue
-            }
+                logLabel: "Title-bar corner drag hold duration",
+                writeClamped: { titleBarCornerDragHoldDuration = $0 }
+            )
         }
     }
 
@@ -348,27 +354,25 @@ final class SettingsStore {
 
     var gestureHUDHorizontalOffset: Double {
         didSet {
-            if let clampedValue = clampedGestureHUDOffset(
+            clampedGestureHUDOffset(
                 currentValue: gestureHUDHorizontalOffset,
                 oldValue: oldValue,
                 forKey: Keys.gestureHUDHorizontalOffset,
-                logLabel: "Gesture HUD horizontal offset"
-            ) {
-                gestureHUDHorizontalOffset = clampedValue
-            }
+                logLabel: "Gesture HUD horizontal offset",
+                writeClamped: { gestureHUDHorizontalOffset = $0 }
+            )
         }
     }
 
     var gestureHUDVerticalOffset: Double {
         didSet {
-            if let clampedValue = clampedGestureHUDOffset(
+            clampedGestureHUDOffset(
                 currentValue: gestureHUDVerticalOffset,
                 oldValue: oldValue,
                 forKey: Keys.gestureHUDVerticalOffset,
-                logLabel: "Gesture HUD vertical offset"
-            ) {
-                gestureHUDVerticalOffset = clampedValue
-            }
+                logLabel: "Gesture HUD vertical offset",
+                writeClamped: { gestureHUDVerticalOffset = $0 }
+            )
         }
     }
 
@@ -449,8 +453,9 @@ final class SettingsStore {
         languageOverride.preferredLanguages ?? Locale.preferredLanguages
     }
 
-    init(userDefaults: UserDefaults = .standard) {
+    init(userDefaults: UserDefaults = .standard, syncsGlobalLocalization: Bool = true) {
         self.userDefaults = userDefaults
+        self.syncsGlobalLocalization = syncsGlobalLocalization
         self.languageOverride = AppLanguage(
             rawValue: userDefaults.string(forKey: Keys.languageOverride) ?? ""
         ) ?? .system
@@ -629,7 +634,9 @@ final class SettingsStore {
             self.titleBarGestureBindings = Self.titleBarGestureBindingsWithoutBrowserTabClose(decodedTitleBarGestureBindings)
         }
 
-        L10n.setPreferredLanguagesOverride(self.preferredLanguages)
+        if syncsGlobalLocalization {
+            L10n.setPreferredLanguagesOverride(self.preferredLanguages)
+        }
 
         if dockGestureBindings != decodedDockGestureBindings {
             persistDockGestureBindings()
@@ -669,6 +676,8 @@ final class SettingsStore {
             Keys.smartPinchExitFullScreenEnabled,
             Keys.smartBrowserTabCloseEnabled,
             Keys.pinchCloseConfirmationEnabled,
+            Keys.closeAndQuitConfirmationEnabled,
+            Keys.dangerGestureConfirmationGesture,
             Keys.dangerGestureConfirmationSelections,
             Keys.dangerGestureConfirmationEnabled,
             Keys.dangerGestureConfirmationDidSeedDefaults,
@@ -1035,6 +1044,9 @@ final class SettingsStore {
     }
 
     private func notifyDidChange(_ categories: SettingsChangeCategory = []) {
+        guard !categories.isEmpty else {
+            return
+        }
         pendingChangeCategories.formUnion(categories)
 
         // Multiple settings often flip together from one UI interaction; coalesce
@@ -1120,7 +1132,8 @@ final class SettingsStore {
     nonisolated static let gestureHUDOffsetStep: Double = 10
 
     nonisolated static func clampTitleBarTriggerHeight(_ value: Double) -> Double {
-        min(maximumTitleBarTriggerHeight, max(minimumTitleBarTriggerHeight, value))
+        guard value.isFinite else { return defaultTitleBarTriggerHeight }
+        return min(maximumTitleBarTriggerHeight, max(minimumTitleBarTriggerHeight, value))
     }
 
     nonisolated static func clampDockingAnimationDuration(_ value: Double) -> Double {
@@ -1131,11 +1144,13 @@ final class SettingsStore {
     }
 
     nonisolated static func clampTitleBarCornerDragHoldDuration(_ value: Double) -> Double {
-        min(maximumTitleBarCornerDragHoldDuration, max(minimumTitleBarCornerDragHoldDuration, value))
+        guard value.isFinite else { return defaultTitleBarCornerDragHoldDuration }
+        return min(maximumTitleBarCornerDragHoldDuration, max(minimumTitleBarCornerDragHoldDuration, value))
     }
 
     nonisolated static func clampDangerGestureConfirmationDuration(_ value: Double) -> Double {
-        min(maximumDangerGestureConfirmationDuration, max(minimumDangerGestureConfirmationDuration, value))
+        guard value.isFinite else { return defaultDangerGestureConfirmationDuration }
+        return min(maximumDangerGestureConfirmationDuration, max(minimumDangerGestureConfirmationDuration, value))
     }
 
     nonisolated static func clampGestureHUDOffset(_ value: Double) -> Double {
@@ -1190,8 +1205,8 @@ final class SettingsStore {
     private static func decodeDangerGestureConfirmationSelections(
         from userDefaults: UserDefaults
     ) -> Set<DangerGestureConfirmationSelection>? {
-        guard let selections = decodePersistedBindings(
-            [DangerGestureConfirmationSelection].self,
+        guard let selections = decodePersistedArray(
+            DangerGestureConfirmationSelection.self,
             forKey: Keys.dangerGestureConfirmationSelections,
             in: userDefaults,
             failureDescription: "danger gesture confirmation selections"
@@ -1314,16 +1329,20 @@ final class SettingsStore {
         oldValue: Double,
         clamp: (Double) -> Double,
         forKey key: String,
-        logLabel: String
-    ) -> Double? {
+        logLabel: String,
+        writeClamped: (Double) -> Void
+    ) {
+        guard !suppressingClampDidSet else { return }
         let clampedValue = clamp(currentValue)
 
-        guard currentValue == clampedValue else {
-            return clampedValue
+        if currentValue != clampedValue {
+            suppressingClampDidSet = true
+            writeClamped(clampedValue)
+            suppressingClampDidSet = false
         }
 
         guard oldValue != clampedValue else {
-            return nil
+            return
         }
 
         persistAdvancedGestureDouble(
@@ -1331,29 +1350,31 @@ final class SettingsStore {
             forKey: key,
             logMessage: "\(logLabel) set to \(clampedValue)"
         )
-        return nil
     }
 
     private func clampedGestureHUDOffset(
         currentValue: Double,
         oldValue: Double,
         forKey key: String,
-        logLabel: String
-    ) -> Double? {
+        logLabel: String,
+        writeClamped: (Double) -> Void
+    ) {
+        guard !suppressingClampDidSet else { return }
         let clampedValue = Self.clampGestureHUDOffset(currentValue)
 
-        guard currentValue == clampedValue else {
-            return clampedValue
+        if currentValue != clampedValue {
+            suppressingClampDidSet = true
+            writeClamped(clampedValue)
+            suppressingClampDidSet = false
         }
 
         guard oldValue != clampedValue else {
-            return nil
+            return
         }
 
         userDefaults.set(clampedValue, forKey: key)
         DebugLog.info(DebugLog.settings, "\(logLabel) set to \(clampedValue)")
         notifyDidChange(.gestureHUD)
-        return nil
     }
 
     private func persistHotKeyBindings() {
@@ -1394,8 +1415,8 @@ final class SettingsStore {
     }
 
     private static func decodeHotKeyBindings(from userDefaults: UserDefaults) -> [HotKeyBinding]? {
-        decodePersistedBindings(
-            [HotKeyBinding].self,
+        decodePersistedArray(
+            HotKeyBinding.self,
             forKey: Keys.hotKeyBindings,
             in: userDefaults,
             failureDescription: "hot key bindings"
@@ -1403,8 +1424,8 @@ final class SettingsStore {
     }
 
     private static func decodeDockGestureBindings(from userDefaults: UserDefaults) -> [DockGestureBinding]? {
-        decodePersistedBindings(
-            [DockGestureBinding].self,
+        decodePersistedArray(
+            DockGestureBinding.self,
             forKey: Keys.dockGestureBindings,
             in: userDefaults,
             failureDescription: "Dock gesture bindings"
@@ -1412,8 +1433,8 @@ final class SettingsStore {
     }
 
     private static func decodeTitleBarGestureBindings(from userDefaults: UserDefaults) -> [TitleBarGestureBinding]? {
-        decodePersistedBindings(
-            [TitleBarGestureBinding].self,
+        decodePersistedArray(
+            TitleBarGestureBinding.self,
             forKey: Keys.titleBarGestureBindings,
             in: userDefaults,
             failureDescription: "title-bar gesture bindings"
@@ -1421,8 +1442,8 @@ final class SettingsStore {
     }
 
     private static func decodeGestureExclusionRules(from userDefaults: UserDefaults) -> [GestureExclusionRule]? {
-        decodePersistedBindings(
-            [GestureExclusionRule].self,
+        decodePersistedArray(
+            GestureExclusionRule.self,
             forKey: Keys.gestureExclusionRules,
             in: userDefaults,
             failureDescription: "gesture exclusion rules"
@@ -1441,16 +1462,39 @@ final class SettingsStore {
         return lhs.id < rhs.id
     }
 
-    private static func decodePersistedBindings<Value: Decodable>(
-        _ type: Value.Type,
+    private struct LossyDecodableBox<Element: Decodable>: Decodable {
+        let value: Element?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            value = try? container.decode(Element.self)
+        }
+    }
+
+    private static func decodePersistedArray<Element: Decodable>(
+        _ elementType: Element.Type,
         forKey key: String,
         in userDefaults: UserDefaults,
         failureDescription: String
-    ) -> Value? {
+    ) -> [Element]? {
         guard let data = userDefaults.data(forKey: key) else { return nil }
+        let decoder = JSONDecoder()
         do {
-            return try JSONDecoder().decode(type, from: data)
+            return try decoder.decode([Element].self, from: data)
         } catch {
+            if let boxes = try? decoder.decode([LossyDecodableBox<Element>].self, from: data) {
+                let decoded = boxes.compactMap(\.value)
+                let droppedCount = boxes.count - decoded.count
+                DebugLog.error(
+                    DebugLog.settings,
+                    "Dropped \(droppedCount) invalid entries while decoding \(failureDescription); keeping \(decoded.count) valid entries"
+                )
+                if decoded.isEmpty && !boxes.isEmpty {
+                    userDefaults.removeObject(forKey: key)
+                    return nil
+                }
+                return decoded
+            }
             DebugLog.error(
                 DebugLog.settings,
                 "Failed to decode \(failureDescription), clearing stored value and falling back to defaults: \(error.localizedDescription)"

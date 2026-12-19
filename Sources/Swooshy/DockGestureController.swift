@@ -48,6 +48,8 @@ final class DockGestureController {
     private var globalEscMonitor: Any?
     private var localEscMonitor: Any?
     private var lastTouchCount: Int = 0
+    private var standardGestureTriggeredInCurrentContact = false
+    private var suppressGesturesUntilTouchLift = false
     private var titleBarSessionHoverSource: TitleBarHoverSource?
     private var activeCornerDragApplication: InteractionTarget?
     private var activeCornerDragSource: CornerDragSource?
@@ -56,10 +58,12 @@ final class DockGestureController {
     private var activeCornerDragTouchOrigin: CGPoint?
     private var activeCornerDragTouchReferencePoint: CGPoint?
     private var smoothDockingSession: SmoothDockingSession?
+    private var smoothDockingTarget: InteractionTarget?
     // A session that has begun its restore operation and is awaiting delayed
     // teardown. Kept separate from `smoothDockingSession` so an in-flight
     // gesture update can't revive a session that is already ending.
     private var finishingSmoothDockingSession: SmoothDockingSession?
+    private var finishingSmoothDockingTarget: InteractionTarget?
     // Monotonic tag identifying the current pending teardown, so a stale
     // delayed-finish task can't fire against a re-armed teardown of the same
     // session object. Incremented on every restore teardown.
@@ -107,6 +111,7 @@ final class DockGestureController {
         let dockCornerDragActive: Bool
         let titleBarCornerDragActive: Bool
         let activeCornerDragProcessIdentifier: pid_t?
+        let activeCornerDragAction: WindowAction?
     }
 
     init(
@@ -150,6 +155,16 @@ final class DockGestureController {
         observeMultitouchDevices()
     }
 
+    deinit {
+        guard Thread.isMainThread else {
+            return
+        }
+
+        MainActor.assumeIsolated {
+            shutdown()
+        }
+    }
+
     func shutdown() {
         guard !isShuttingDown else { return }
         isShuttingDown = true
@@ -171,6 +186,8 @@ final class DockGestureController {
         isProcessingTouchFrame = false
         monitoringState = nil
         touchSequenceTracker.reset()
+        lastTouchCount = 0
+        suppressGesturesUntilTouchLift = false
         dockRecognizer = makeConfiguredRecognizer()
         dockCornerDragRecognizer = makeConfiguredCornerDragRecognizer()
         titleBarRecognizer = makeConfiguredRecognizer()
@@ -187,6 +204,7 @@ final class DockGestureController {
         pendingDangerGestureConfirmation = nil
         triggerRegionOverlayController.dismiss()
         endSmoothDockingSession(restore: true)
+        clearDangerGestureConfirmation()
         dockProbe.clearCache()
         titleBarProbe.clearCache()
         windowManager.shutdown()
@@ -316,6 +334,7 @@ final class DockGestureController {
             resetGestureStateForNewTouchSequence()
         }
         applyTrackpadMonitoringState()
+        syncEscMonitor()
     }
 
     private func handleWorkspaceDidWake() {
@@ -342,6 +361,7 @@ final class DockGestureController {
         pendingTouchFrame = nil
         isProcessingTouchFrame = false
         lastTouchCount = 0
+        suppressGesturesUntilTouchLift = false
         touchSequenceTracker.reset()
         dockProbe.clearCache()
         titleBarProbe.clearCache()
@@ -368,6 +388,8 @@ final class DockGestureController {
             "Syncing gesture monitoring; dockGesturesEnabled=\(state.dockGesturesEnabled), titleBarGesturesEnabled=\(state.titleBarGesturesEnabled), dockCornerDragEnabled=\(state.dockCornerDragEnabled), titleBarCornerDragEnabled=\(state.titleBarCornerDragEnabled), displayMoveActionsEnabled=\(state.displayMoveActionsEnabled)"
         )
         touchSequenceTracker.reset()
+        lastTouchCount = 0
+        suppressGesturesUntilTouchLift = false
         dockRecognizer = makeConfiguredRecognizer()
         dockCornerDragRecognizer = makeConfiguredCornerDragRecognizer()
         titleBarRecognizer = makeConfiguredRecognizer()
@@ -380,6 +402,7 @@ final class DockGestureController {
         activeCornerDragTouchOrigin = nil
         activeCornerDragTouchReferencePoint = nil
         endSmoothDockingSession(restore: true)
+        clearDangerGestureConfirmation()
         dockProbe.clearCache()
         titleBarProbe.clearCache()
         pendingTouchFrame = nil
@@ -406,6 +429,7 @@ final class DockGestureController {
             pendingTouchFrame = nil
             isProcessingTouchFrame = false
             lastTouchCount = 0
+            suppressGesturesUntilTouchLift = false
             touchSequenceTracker.reset()
             dockProbe.clearCache()
             titleBarProbe.clearCache()
@@ -521,6 +545,17 @@ final class DockGestureController {
         if targetCaptureEnabled {
             handleGestureTargetCapture(frame: frame)
             return
+        }
+
+        if suppressGesturesUntilTouchLift {
+            if frame.touches.isEmpty {
+                suppressGesturesUntilTouchLift = false
+            }
+            return
+        }
+
+        if frame.touches.count != 2 {
+            standardGestureTriggeredInCurrentContact = false
         }
 
         guard dockGesturesEnabled || titleBarGesturesEnabled else { return }
@@ -659,7 +694,7 @@ final class DockGestureController {
         }
 #endif
 
-        if dockCornerDragEnabled {
+        if dockCornerDragEnabled && !standardGestureTriggeredInCurrentContact {
             let dockCornerDragEvent = dockCornerDragRecognizer.process(
                 frame: frame,
                 hoveredApplication: hoveredDockApplication
@@ -675,7 +710,7 @@ final class DockGestureController {
             }
         }
 
-        if titleBarCornerDragEnabled {
+        if titleBarCornerDragEnabled && !standardGestureTriggeredInCurrentContact {
             let cornerDragEvent = titleBarCornerDragRecognizer.process(
                 frame: frame,
                 hoveredApplication: hoveredTitleBarTarget?.source == .titleBar
@@ -696,6 +731,11 @@ final class DockGestureController {
         }
 
         if dockGesturesEnabled, let dockEvent = dockRecognizer.process(frame: frame, hoveredApplication: hoveredDockApplication) {
+            standardGestureTriggeredInCurrentContact = true
+            dockCornerDragRecognizer.reset()
+            titleBarCornerDragRecognizer.reset()
+            titleBarRecognizer.reset()
+            titleBarSessionHoverSource = nil
             let anchorPoint = mouseLocation ?? NSEvent.mouseLocation
             handleDockGestureEvent(dockEvent, anchorPoint: anchorPoint, touches: frame.touches)
             return
@@ -709,6 +749,10 @@ final class DockGestureController {
             return
         }
 
+        standardGestureTriggeredInCurrentContact = true
+        dockCornerDragRecognizer.reset()
+        titleBarCornerDragRecognizer.reset()
+        dockRecognizer.reset()
         let anchorPoint = mouseLocation ?? NSEvent.mouseLocation
         handleTitleBarGestureEvent(
             titleBarEvent,
@@ -749,6 +793,7 @@ final class DockGestureController {
         }
 
         gestureTargetCaptureRecognizer.reset()
+        suppressGesturesUntilTouchLift = monitor.isMonitoringActive
         // The capture success HUD uses the same presenter, so a full gesture reset here would hide it immediately.
     }
 
@@ -847,6 +892,7 @@ final class DockGestureController {
                 titleBarSessionHoverSource = nil
             }
             releaseDeferredGestureState.clear()
+            clearDangerGestureConfirmation()
             endSmoothDockingSession(restore: false)
             gestureFeedbackPresenter.dismiss()
             activeCornerDragApplication = application
@@ -865,6 +911,8 @@ final class DockGestureController {
         case .changed(let application, _, let currentAveragePoint):
             let surface: GestureExclusionSurface = source == .dock ? .dock : .titleBar
             guard !settingsStore.isCornerDragExcluded(on: surface, for: application) else {
+                releaseDeferredGestureState.clear()
+                endSmoothDockingSession(restore: true)
                 resetCornerDragSession(dismissFeedback: true)
                 DebugLog.debug(
                     DebugLog.dock,
@@ -898,6 +946,16 @@ final class DockGestureController {
                confirmationGesture: event.gesture,
                application: application
         ) {
+            guard settingsStore.dockGestureIsEnabled(for: event.gesture) else {
+                clearDangerGestureConfirmation()
+                DebugLog.debug(DebugLog.dock, "Ignoring disabled Dock confirmation gesture \(event.gesture.rawValue)")
+                return
+            }
+            guard settingsStore.isDockGestureActionAvailable(pendingAction) else {
+                clearDangerGestureConfirmation()
+                DebugLog.debug(DebugLog.dock, "Ignoring unavailable Dock confirmation action \(pendingAction.rawValue)")
+                return
+            }
             guard !settingsStore.isGestureExcluded(event.gesture, on: .dock, for: application) else {
                 clearDangerGestureConfirmation()
                 DebugLog.debug(
@@ -926,6 +984,10 @@ final class DockGestureController {
             return
         }
         let action = settingsStore.dockGestureAction(for: event.gesture)
+        guard settingsStore.isDockGestureActionAvailable(action) else {
+            DebugLog.debug(DebugLog.dock, "Ignoring unavailable Dock gesture action \(action.rawValue)")
+            return
+        }
 
         if requiresDangerGestureConfirmation(dockGesture: event.gesture, dockAction: action) {
             showDangerGestureConfirmation(
@@ -976,6 +1038,7 @@ final class DockGestureController {
             guard let self, !self.isShuttingDown else { return }
 
             await Task.yield()
+            guard !self.isShuttingDown else { return }
             guard !self.settingsStore.isGestureExcluded(gesture, on: .dock, for: application) else {
                 DebugLog.info(DebugLog.dock, "Ignoring deferred excluded Dock gesture \(gesture.rawValue)")
                 return
@@ -1144,11 +1207,37 @@ final class DockGestureController {
                confirmationGesture: event.gesture,
                application: event.application
         ) {
+            guard settingsStore.titleBarGestureIsEnabled(for: event.gesture) else {
+                clearDangerGestureConfirmation()
+                DebugLog.debug(DebugLog.dock, "Ignoring disabled title-bar confirmation gesture \(event.gesture.rawValue)")
+                return
+            }
             guard !settingsStore.isGestureExcluded(event.gesture, on: .titleBar, for: event.application) else {
                 clearDangerGestureConfirmation()
                 DebugLog.debug(
                     DebugLog.dock,
                     "Ignoring excluded title-bar confirmation gesture \(event.gesture.rawValue) for \(event.application.logDescription)"
+                )
+                return
+            }
+            guard hoverSource.allowsGestureAction(pendingAction) else {
+                clearDangerGestureConfirmation()
+                DebugLog.debug(
+                    DebugLog.dock,
+                    "Ignoring title-bar confirmation gesture \(event.gesture.rawValue) from hover source because \(String(describing: pendingAction)) is not allowed"
+                )
+                return
+            }
+            let confirmationFullScreenWindow = try? windowManager.preferredFullScreenWindow(
+                matching: event.application,
+                preferredAppKitPoint: anchorPoint
+            )
+            if confirmationFullScreenWindow != nil,
+               !(settingsStore.smartPinchExitFullScreenEnabled && event.gesture == .pinchIn) {
+                clearDangerGestureConfirmation()
+                DebugLog.debug(
+                    DebugLog.dock,
+                    "Ignoring title-bar confirmation gesture \(event.gesture.rawValue) in Full Screen because it is not Pinch In"
                 )
                 return
             }
@@ -1202,6 +1291,9 @@ final class DockGestureController {
                 DebugLog.debug(DebugLog.dock, "Ignoring title-bar gesture \(event.gesture.rawValue) in Full Screen because it is not Pinch In")
                 return
             }
+        } else if !settingsStore.isWindowActionAvailable(action) {
+            DebugLog.debug(DebugLog.dock, "Ignoring unavailable title-bar window action \(String(describing: action))")
+            return
         }
 
         let replacesWithTabClose = shouldReplaceWithBrowserTabClose(
@@ -1303,11 +1395,6 @@ final class DockGestureController {
             return
         }
 
-        guard settingsStore.isWindowActionAvailable(action) else {
-            DebugLog.info(DebugLog.dock, "Ignoring unavailable title-bar gesture action \(String(describing: action))")
-            return
-        }
-
         runAsyncWindowAction(failureMessage: "Title-bar gesture action failed") { [self] in
             if replacesWithTabClose {
                 if BrowserTabProbe.simulateMiddleClick(at: anchorPoint) {
@@ -1320,8 +1407,9 @@ final class DockGestureController {
 
                 DebugLog.error(
                     DebugLog.dock,
-                    "Smart browser tab close simulation failed; falling back to \(String(describing: action)) for \(event.application.logDescription)"
+                    "Smart browser tab close simulation failed; aborting instead of falling back to \(String(describing: action)) for \(event.application.logDescription)"
                 )
+                return
             }
 
             if settingsStore.smartPinchExitFullScreenEnabled, event.gesture == .pinchIn,
@@ -1332,6 +1420,11 @@ final class DockGestureController {
             {
                 try windowManager.setFullScreen(false, for: window)
                 DebugLog.info(DebugLog.dock, "Smart intercept: pinched in on full screen window, forced exit.")
+                return
+            }
+
+            guard settingsStore.isWindowActionAvailable(action) else {
+                DebugLog.info(DebugLog.dock, "Ignoring unavailable title-bar gesture action \(String(describing: action))")
                 return
             }
 
@@ -1459,7 +1552,7 @@ final class DockGestureController {
         activeCornerDragTouchReferencePoint = nil
         if dismissFeedback {
             gestureFeedbackPresenter.dismiss()
-            removeEscMonitor()
+            syncEscMonitor()
         }
     }
 
@@ -1470,7 +1563,8 @@ final class DockGestureController {
             !titleBarRecognizer.requiresHoveredApplication ||
             activeCornerDragApplication != nil ||
             dockCornerDragRecognizer.isActive ||
-            titleBarCornerDragRecognizer.isActive
+            titleBarCornerDragRecognizer.isActive ||
+            smoothDockingSession != nil
     }
 
     private func resetStandardRecognizers(rebuildRecognizers: Bool = false) {
@@ -1519,13 +1613,14 @@ final class DockGestureController {
         }
         clearDangerGestureConfirmation()
         releaseDeferredGestureState.clear()
+        standardGestureTriggeredInCurrentContact = false
         resetStandardRecognizers(rebuildRecognizers: rebuildRecognizers)
         endSmoothDockingSession(restore: true)
         resetCornerDragSession(
             dismissFeedback: false,
             rebuildRecognizers: rebuildRecognizers
         )
-        removeEscMonitor()
+        syncEscMonitor()
         gestureFeedbackPresenter.dismiss()
         syncGestureStateWatchdog()
     }
@@ -1554,7 +1649,8 @@ final class DockGestureController {
             titleBarRecognizerCaptured: !titleBarRecognizer.requiresHoveredApplication,
             dockCornerDragActive: dockCornerDragRecognizer.isActive,
             titleBarCornerDragActive: titleBarCornerDragRecognizer.isActive,
-            activeCornerDragProcessIdentifier: activeCornerDragApplication?.processIdentifier
+            activeCornerDragProcessIdentifier: activeCornerDragApplication?.processIdentifier,
+            activeCornerDragAction: activeCornerDragAction
         )
     }
 
@@ -1605,6 +1701,7 @@ final class DockGestureController {
         pendingTouchFrame = nil
         isProcessingTouchFrame = false
         lastTouchCount = 0
+        suppressGesturesUntilTouchLift = false
         touchSequenceTracker.reset()
         dockProbe.clearCache()
         titleBarProbe.clearCache()
@@ -1672,20 +1769,58 @@ final class DockGestureController {
 
     // MARK: - Execute on Release
 
+    private func handleEscapeKey() -> Bool {
+        if gestureTargetCaptureController.isCapturing {
+            cancelGestureTargetCapture()
+            return true
+        }
+        if pendingDangerGestureConfirmation != nil {
+            clearDangerGestureConfirmation(dismissFeedback: true)
+            return true
+        }
+        if releaseDeferredGestureState.hasAction || activeCornerDragApplication != nil || smoothDockingSession != nil {
+            cancelPendingReleaseAction()
+            return true
+        }
+        return false
+    }
+
+    private var shouldMonitorEscKey: Bool {
+        gestureTargetCaptureController.isCapturing ||
+            pendingDangerGestureConfirmation != nil ||
+            releaseDeferredGestureState.hasAction ||
+            activeCornerDragApplication != nil ||
+            smoothDockingSession != nil
+    }
+
+    private func syncEscMonitor() {
+        if shouldMonitorEscKey {
+            installEscMonitor()
+        } else {
+            removeEscMonitor()
+        }
+    }
+
     private func installEscMonitor() {
         guard globalEscMonitor == nil, localEscMonitor == nil else { return }
         globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return } // 53 = Esc
-            Task { @MainActor [weak self] in
-                self?.cancelPendingReleaseAction()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    _ = self?.handleEscapeKey()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    _ = self?.handleEscapeKey()
+                }
             }
         }
         localEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return event } // 53 = Esc
-            Task { @MainActor [weak self] in
-                self?.cancelPendingReleaseAction()
+            let handled = MainActor.assumeIsolated {
+                self?.handleEscapeKey() ?? false
             }
-            return event
+            return handled ? nil : event
         }
         DebugLog.debug(DebugLog.dock, "Installed Esc monitors for pending gesture")
     }
@@ -1710,7 +1845,7 @@ final class DockGestureController {
     private func cancelPendingReleaseAction() {
         guard releaseDeferredGestureState.hasAction || activeCornerDragApplication != nil else {
             endSmoothDockingSession(restore: true)
-            removeEscMonitor()
+            syncEscMonitor()
             return
         }
         DebugLog.info(DebugLog.dock, "Cancelled pending gesture action")
@@ -1790,6 +1925,7 @@ final class DockGestureController {
             anchorPoint: anchorPoint,
             timeoutTask: timeoutTask
         )
+        syncEscMonitor()
 
         DebugLog.info(DebugLog.dock, "Showing danger gesture confirmation HUD")
     }
@@ -1804,6 +1940,7 @@ final class DockGestureController {
         if dismissFeedback {
             gestureFeedbackPresenter.dismiss()
         }
+        syncEscMonitor()
     }
 
     // Deprecated: once preview mode is fully removed, actions should no longer
@@ -1812,7 +1949,6 @@ final class DockGestureController {
         guard let pendingAction = releaseDeferredGestureState.takeAction() else { return }
         let action = pendingAction.action
         let releasedGesture = pendingAction.gesture
-        removeEscMonitor()
         gestureFeedbackPresenter.scheduleDismiss()
 
         switch action {
@@ -1834,10 +1970,13 @@ final class DockGestureController {
             scheduleDockGestureAction(dockAction, for: application, gesture: releasedGesture)
         case .titleBar(let windowAction, let event, let anchorPoint, let replacesWithTabClose):
             guard !settingsStore.isGestureExcluded(event.gesture, on: .titleBar, for: event.application) else {
+                endSmoothDockingSession(restore: true)
                 DebugLog.info(DebugLog.dock, "Ignoring deferred excluded title-bar gesture \(event.gesture.rawValue)")
                 break
             }
-            guard settingsStore.isWindowActionAvailable(windowAction) else {
+            let allowsSmartFullScreenExit = settingsStore.smartPinchExitFullScreenEnabled && event.gesture == .pinchIn
+            guard replacesWithTabClose || allowsSmartFullScreenExit || settingsStore.isWindowActionAvailable(windowAction) else {
+                endSmoothDockingSession(restore: true)
                 DebugLog.info(DebugLog.dock, "Ignoring deferred unavailable title-bar action \(String(describing: windowAction))")
                 break
             }
@@ -1853,6 +1992,7 @@ final class DockGestureController {
         case .cornerDrag(let windowAction, let application, let anchorPoint, let source):
             let surface: GestureExclusionSurface = source == .dock ? .dock : .titleBar
             guard !settingsStore.isCornerDragExcluded(on: surface, for: application) else {
+                endSmoothDockingSession(restore: true)
                 DebugLog.info(DebugLog.dock, "Ignoring deferred excluded \(source.logLabel) corner drag")
                 break
             }
@@ -1876,6 +2016,7 @@ final class DockGestureController {
         // Feedback dismissal was already scheduled at the top of this method.
         resetCornerDragSession(dismissFeedback: false)
         resetStandardRecognizers()
+        syncEscMonitor()
     }
 
     private func executeCornerDragAction(
@@ -1929,16 +2070,22 @@ final class DockGestureController {
             return
         }
 
-        if smoothDockingSession?.isFinished == true { smoothDockingSession = nil }
+        if smoothDockingSession?.isFinished == true {
+            smoothDockingSession = nil
+            smoothDockingTarget = nil
+        }
         // A session may be mid-teardown: it has begun its restore operation and
-        // is awaiting the delayed finish task. Reclaim it instead of starting a
-        // second session that would fight over the same window. Niling
-        // finishingSmoothDockingSession makes the pending finish task's identity
-        // guard fail, so it returns early and won't finish the session out from
-        // under us. The update(action:) below redirects its operation.
-        if smoothDockingSession == nil, let reclaimed = finishingSmoothDockingSession {
+        // is awaiting the delayed finish task. Reclaim it only when it belongs
+        // to the same target so a gesture on Window B never snaps Window A.
+        if smoothDockingSession == nil,
+           let reclaimed = finishingSmoothDockingSession,
+           finishingSmoothDockingTarget == application {
             finishingSmoothDockingSession = nil
-            if !reclaimed.isFinished { smoothDockingSession = reclaimed }
+            finishingSmoothDockingTarget = nil
+            if !reclaimed.isFinished {
+                smoothDockingSession = reclaimed
+                smoothDockingTarget = application
+            }
         }
 
         if smoothDockingSession == nil {
@@ -1947,13 +2094,16 @@ final class DockGestureController {
                     on: application,
                     preferredAppKitPoint: anchorPoint
                 )
+                smoothDockingTarget = application
             } catch let error as WindowManagerError {
                 handleWindowManagerError(error)
                 smoothDockingSession = nil
+                smoothDockingTarget = nil
                 return
             } catch {
                 DebugLog.debug(DebugLog.dock, "Unable to begin smooth docking session: \(error.localizedDescription)")
                 smoothDockingSession = nil
+                smoothDockingTarget = nil
                 return
             }
         }
@@ -1972,6 +2122,7 @@ final class DockGestureController {
         }
 
         self.smoothDockingSession = nil
+        self.smoothDockingTarget = nil
         applyTrackpadMonitoringState()
         runAsyncWindowAction(failureMessage: "Smooth docking commit failed") {
             defer { smoothDockingSession.finish() }
@@ -1988,11 +2139,14 @@ final class DockGestureController {
         if restore {
             smoothDockingSession.restore()
             let session = smoothDockingSession
+            let target = smoothDockingTarget
             // Move the session out of `smoothDockingSession` immediately so an
             // in-flight gesture update can't call `.update(...)` on a session
             // that is already restoring/ending during the delayed teardown.
             self.smoothDockingSession = nil
+            self.smoothDockingTarget = nil
             finishingSmoothDockingSession = session
+            finishingSmoothDockingTarget = target
             // The same session can be reclaimed and restored again while an
             // earlier confirmation is pending; identity alone cannot detect it.
             finishingSmoothDockingGeneration &+= 1
@@ -2018,6 +2172,7 @@ final class DockGestureController {
                 else { return }
                 session.finish()
                 self.finishingSmoothDockingSession = nil
+                self.finishingSmoothDockingTarget = nil
                 self.applyTrackpadMonitoringState()
             }
             return
@@ -2025,6 +2180,7 @@ final class DockGestureController {
 
         smoothDockingSession.finish()
         self.smoothDockingSession = nil
+        self.smoothDockingTarget = nil
         applyTrackpadMonitoringState()
     }
 

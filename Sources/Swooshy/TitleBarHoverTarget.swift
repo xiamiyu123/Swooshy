@@ -34,4 +34,22 @@ struct TitleBarHoverHit: Equatable {
     let processIdentifier: pid_t
     let frame: CGRect
     let isFullScreen: Bool
+    let windowID: CGWindowID?
+    let axWindowFrame: CGRect
+
+    init(
+        target: TitleBarHoverTarget,
+        processIdentifier: pid_t,
+        frame: CGRect,
+        isFullScreen: Bool,
+        windowID: CGWindowID? = nil,
+        axWindowFrame: CGRect = .zero
+    ) {
+        self.target = target
+        self.processIdentifier = processIdentifier
+        self.frame = frame
+        self.isFullScreen = isFullScreen
+        self.windowID = windowID
+        self.axWindowFrame = axWindowFrame
+    }
 }

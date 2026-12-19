@@ -139,6 +139,59 @@ struct WindowOrderingTests {
 
         #expect(ordered.map(\.id) == ["preview", "editor"])
     }
+
+    @Test
+    func differingNonNilWindowIdentifiersDoNotMatchEvenWithIdenticalFrames() {
+        let sharedFrame = CGRect(x: 40, y: 80, width: 900, height: 700)
+        let windows = [
+            TestWindow(id: "first", descriptor: descriptor(101, sharedFrame)),
+            TestWindow(id: "second", descriptor: descriptor(102, sharedFrame)),
+        ]
+
+        let ordered = ordering.frontToBack(
+            windows,
+            descriptor: \.descriptor,
+            using: [
+                descriptor(202, sharedFrame),
+                descriptor(101, sharedFrame),
+            ]
+        )
+
+        // Window 101 matches descriptor 101; window 102 must NOT match descriptor 202 despite identical frame.
+        #expect(ordered.map(\.id) == ["first", "second"])
+
+        let reversed = ordering.frontToBack(
+            [
+                TestWindow(id: "unmatched", descriptor: descriptor(102, sharedFrame)),
+                TestWindow(id: "matched", descriptor: descriptor(101, sharedFrame)),
+            ],
+            descriptor: \.descriptor,
+            using: [
+                descriptor(202, sharedFrame),
+                descriptor(101, sharedFrame),
+            ]
+        )
+        #expect(reversed.map(\.id) == ["matched", "unmatched"])
+    }
+
+    @Test
+    func matchingWindowIdentifierWithNullFrameDoesNotCrashAndRanksAhead() {
+        let validFrame = CGRect(x: 40, y: 80, width: 900, height: 700)
+        let windows = [
+            TestWindow(id: "unmatched", descriptor: descriptor(2, validFrame)),
+            TestWindow(id: "nullFrameMatch", descriptor: descriptor(1, .null)),
+        ]
+
+        let ordered = ordering.frontToBack(
+            windows,
+            descriptor: \.descriptor,
+            using: [
+                descriptor(1, validFrame),
+            ]
+        )
+
+        #expect(ordered.map(\.id) == ["nullFrameMatch", "unmatched"])
+    }
 }
 
 @MainActor

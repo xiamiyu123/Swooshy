@@ -68,10 +68,9 @@ struct DebugLogTests {
         let archives = archivedLogURLs(in: directory)
         #expect(archives.count == 10)
         #expect(!archives.contains(expiredArchiveURL))
-
-        let remainingDates = try archives.map { try modificationDate(for: $0) }.compactMap { $0 }
-        let oldestRemaining = try #require(remainingDates.min())
-        #expect(oldestRemaining >= now.addingTimeInterval(-(12 * 60 * 60)))
+        let expectedNames = Set((0..<10).map { "debug-archive-\($0).log" })
+        #expect(Set(archives.map(\.lastPathComponent)) == expectedNames)
+        #expect(!archives.contains { $0.lastPathComponent == "debug-archive-10.log" || $0.lastPathComponent == "debug-archive-11.log" })
     }
 
     @Test
@@ -143,6 +142,75 @@ struct DebugLogTests {
 
         let archiveContents = try String(contentsOf: externalArchiveURL, encoding: .utf8)
         #expect(!archiveContents.contains("after-replacement"))
+    }
+
+    @Test
+    func rotationPrunesExcessArchivesImmediatelyWithoutWaitingForMaintenanceInterval() async throws {
+        let directory = try makeTemporaryLogDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let now = Date()
+        for index in 0..<11 {
+            let archiveURL = directory.appendingPathComponent("debug-existing-\(String(format: "%02d", index)).log")
+            try write("archive-\(index)", to: archiveURL)
+            try setModificationDate(now.addingTimeInterval(TimeInterval(-100 + index)), for: archiveURL)
+        }
+
+        let sink = DebugLogFileSink(logDirectoryURL: directory)
+        await sink.append(level: "INFO", channel: "tests", message: "trigger-maintenance", date: now)
+
+        let currentLogURL = directory.appendingPathComponent("debug.log")
+        try write(String(repeating: "z", count: 5 * 1024 * 1024 + 1), to: currentLogURL)
+        await sink.append(level: "INFO", channel: "tests", message: "after-rotation", date: now.addingTimeInterval(1))
+
+        let archives = archivedLogURLs(in: directory)
+        #expect(archives.count == 10)
+    }
+
+    @Test
+    func debugLogSkipsMessageEvaluationWhenDisabledAndForwardsWhenEnabled() {
+        final class LogRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(String, String, String)] = []
+
+            func append(_ item: (String, String, String)) {
+                lock.lock()
+                defer { lock.unlock() }
+                items.append(item)
+            }
+
+            var snapshot: [(String, String, String)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+
+        var evaluated = false
+        let recorder = LogRecorder()
+
+        DebugLog.withTestingOverrides(
+            isEnabled: false,
+            onWrite: { recorder.append(($0, $1, $2)) }
+        ) {
+            #expect(!DebugLog.isEnabled)
+            DebugLog.debug(DebugLog.app, { evaluated = true; return "hidden" }())
+        }
+        #expect(!evaluated)
+        #expect(recorder.snapshot.isEmpty)
+
+        DebugLog.withTestingOverrides(
+            isEnabled: true,
+            onWrite: { recorder.append(($0, $1, $2)) }
+        ) {
+            #expect(DebugLog.isEnabled)
+            DebugLog.info(DebugLog.windows, "visible")
+        }
+        let captured = recorder.snapshot
+        #expect(captured.count == 1)
+        #expect(captured[0].0 == "INFO")
+        #expect(captured[0].1 == "windows")
+        #expect(captured[0].2 == "visible")
     }
 }
 

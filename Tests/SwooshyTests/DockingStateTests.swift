@@ -132,7 +132,7 @@ struct DockingStateTests {
                 }
                 try await clock.sleep(until: deadline)
             },
-            beginTransition: { try animationControl.begin(for: 42) },
+            beginTransition: { animationControl.begin(for: 42) },
             endTransition: { animationControl.end(for: 42) },
             applyFrame: {
                 #expect(!enhancedUI)

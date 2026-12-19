@@ -3,7 +3,7 @@ import Foundation
 extension Bundle {
     private static let appResourcesBundleName = "Swooshy_Swooshy.bundle"
 
-    static var appResources: Bundle {
+    static let appResources: Bundle = {
         let bundleCandidates = [
             Bundle.main.resourceURL?.appendingPathComponent(appResourcesBundleName),
             Bundle.main.bundleURL.appendingPathComponent(appResourcesBundleName).absoluteURL,
@@ -16,5 +16,5 @@ extension Bundle {
         }
 
         return .module
-    }
+    }()
 }
